@@ -1,0 +1,60 @@
+{
+  "total_days": 2930,
+  "n_assets": 100,
+  "n_features": 28,
+  "feature_names": [
+    "log_ret_1",
+    "log_ret_5",
+    "log_ret_21",
+    "log_ret_63",
+    "log_ret_126",
+    "overnight_gap",
+    "intraday_ret",
+    "mom_126_21",
+    "rvol_10",
+    "rvol_21",
+    "rvol_63",
+    "rvol_ratio_10_63",
+    "ewma_vol_hl10",
+    "ewma_vol_hl20",
+    "hl_log_range",
+    "body_to_range",
+    "upper_shadow",
+    "lower_shadow",
+    "log_volume",
+    "log_dollar_volume",
+    "rel_dvol_21",
+    "dvol_z_21",
+    "amihud_illiq_1",
+    "amihud_illiq_21",
+    "mkt_log_ret_1",
+    "ret_vs_mkt_1",
+    "mkt_rvol_21",
+    "rel_vol"
+  ],
+  "date_start": "2015-01-02",
+  "date_end": "2026-11-30",
+  "splits": {
+    "train": {
+      "start_idx": 0,
+      "end_idx": 1933,
+      "n_days": 1933,
+      "start_date": "2015-01-02",
+      "end_date": "2022-09-29"
+    },
+    "val": {
+      "start_idx": 1933,
+      "end_idx": 2294,
+      "n_days": 361,
+      "start_date": "2022-09-30",
+      "end_date": "2024-03-26"
+    },
+    "test": {
+      "start_idx": 2294,
+      "end_idx": 2930,
+      "n_days": 636,
+      "start_date": "2024-03-27",
+      "end_date": "2026-11-30"
+    }
+  }
+}

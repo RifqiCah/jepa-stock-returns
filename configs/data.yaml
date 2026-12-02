@@ -1,0 +1,51 @@
+source:
+  provider: yfinance
+  auto_adjust: false
+  actions: true
+  price_basis: yahoo_split_adjusted_no_dividends
+  close_column: Close
+  excluded_close_column: Adj Close
+  feature_history_start_date: "2014-06-02"
+  start_date: "2015-01-02"
+  end_date_inclusive: "2026-11-30"
+
+paths:
+  candidate_tickers:
+    us: "data/metadata/us/candidate_tickers.csv"
+    id: "data/metadata/id/candidate_tickers.csv"
+  eligible_tickers:
+    us: "data/metadata/us/eligible_tickers.csv"
+    id: "data/metadata/id/eligible_tickers.csv"
+  raw_dir:
+    us: "data/raw_with_warmup/us"
+    id: "data/raw_with_warmup/id"
+  raw_adv_dir:
+    us: "data/raw_adv/us"
+    id: "data/raw_adv/id"
+  metadata_dir:
+    us: "data/metadata/us"
+    id: "data/metadata/id"
+  processed_dir:
+    us_100: "data/processed/ipo_before_2015/us_100"
+    id_100: "data/processed/ipo_before_2015/id_100"
+    us_200: "data/processed/ipo_before_2015/us_200"
+
+splits:
+  train:
+    start: "2015-01-02"
+    end: "2022-09-29"
+  validation:
+    start: "2022-09-30"
+    end: "2024-03-26"
+  test:
+    start: "2024-03-27"
+    end: "2026-11-30"
+
+universe:
+  ipo_cutoff: "2015-01-02"
+  adv_start: "2015-01-02"
+  adv_end: "2022-09-29"
+  selections:
+    us: [100, 200]
+    id: [100]
+  id_suffix: ".JK"

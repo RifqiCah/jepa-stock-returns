@@ -1,0 +1,37 @@
+# Locally downloaded source data and rebuildable intermediates
+data/raw/
+data/raw_adv/
+data/raw_with_warmup/
+data/interim/
+data/metadata/
+
+# Keep only the finalized, model-ready datasets required for experiments.
+data/processed/*
+!data/processed/ipo_before_2015/
+data/processed/ipo_before_2015/*
+!data/processed/ipo_before_2015/id_100/
+!data/processed/ipo_before_2015/us_100/
+!data/processed/ipo_before_2015/us_200/
+
+# Training outputs are generated locally and must not enter the source repo.
+artifacts/checkpoints/
+artifacts/logs/
+artifacts/results/
+*.pt
+*.pth
+*.ckpt
+*.log
+
+# Local environments, caches, and build products
+.env
+.env.*
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+build/
+dist/

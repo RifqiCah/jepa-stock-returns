@@ -1,0 +1,52 @@
+input_columns:
+  - open
+  - high
+  - low
+  - close
+  - volume
+price_basis: yahoo_split_adjusted_no_dividends
+feature_count: 28
+features:
+  returns_and_horizon_structure:
+    - log_ret_1
+    - log_ret_5
+    - log_ret_21
+    - log_ret_63
+    - log_ret_126
+    - overnight_gap
+    - intraday_ret
+    - mom_126_21
+  volatility_and_regime:
+    - rvol_10
+    - rvol_21
+    - rvol_63
+    - rvol_ratio_10_63
+    - ewma_vol_hl10
+    - ewma_vol_hl20
+  ohlc_candle_geometry:
+    - hl_log_range
+    - body_to_range
+    - upper_shadow
+    - lower_shadow
+  volume_and_liquidity:
+    - log_volume
+    - log_dollar_volume
+    - rel_dvol_21
+    - dvol_z_21
+    - amihud_illiq_1
+    - amihud_illiq_21
+  market_relative:
+    - mkt_log_ret_1
+    - ret_vs_mkt_1
+    - mkt_rvol_21
+    - rel_vol
+normalization:
+  cross_sectional: robust_median_mad_per_market_and_date
+  mad_scale_factor: 1.0
+  mad_zero_fallback: 1.0
+  epsilon: 1.0e-8
+  temporal: z_score_using_training_split_only
+  temporal_std_ddof: 0
+missing_data:
+  preserve_validity_mask: true
+  fill_invalid_values_after_masking: 0.0

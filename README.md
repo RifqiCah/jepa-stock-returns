@@ -1,0 +1,429 @@
+# Rencana Proyek JEPA Pretraining dan Downstream Forecasting
+
+Repositori penelitian untuk pretraining JEPA pada saham AS dan Indonesia, lalu
+mengevaluasi representasinya pada forecasting saham Indonesia. Implementasi
+referensi Mahns disertakan di `third_party/equities-jepa` beserta lisensinya;
+dataset dari repositori upstream tidak disalin.
+
+## Keputusan metodologi yang sudah ditetapkan
+
+### Sumber dan periode data
+
+- Sumber OHLCV: Yahoo Finance melalui `yfinance`.
+- Periode yang masuk ke model dimulai **2015-01-02**; tidak menggunakan data
+  pra-2015 sebagai observasi train.
+- Unduh OHLCV mulai **2014-06-02** hanya untuk warm-up fitur dengan lookback
+  126 sesi. Data pra-2015 dibuang sebelum tensor model dibuat.
+- Akhir periode yang direncanakan: **2026-11-30**.
+- Gunakan `auto_adjust=False` dan `actions=True` secara eksplisit. Gunakan
+  kolom OHLC/`Close` split-adjusted dari Yahoo; jangan gunakan `Adj Close` untuk
+  fitur atau target karena kolom tersebut juga menyesuaikan dividen. Tidak
+  perlu menghitung penyesuaian split atau dividen secara manual. Simpan
+  parameter dan waktu pengunduhan sebagai metadata.
+- Paper Mahns juga tidak memasukkan dividen dan menggunakan harga yang
+  disesuaikan terhadap split. Yahoo menjadi sumber data yang berbeda, jadi
+  perlakuan dividennya selaras, tetapi faktor penyesuaiannya tidak dijamin
+  identik dengan data point-in-time dari paper.
+- Pemeringkatan ADV untuk fixed universe menggunakan periode train saja,
+  **2015-01-02 sampai 2022-09-29**.
+
+### Pembagian data
+
+| Split | Periode | Penggunaan |
+|---|---|---|
+| Train | 2015-01-02 – 2022-09-29 | Statistik normalisasi; JEPA pretraining; training downstream |
+| Validation | 2022-09-30 – 2024-03-26 | Pemilihan checkpoint dan tuning downstream |
+| Test | 2024-03-27 – 2026-11-30 | Evaluasi akhir downstream saja |
+
+Batas tanggal tersebut inklusif pada konfigurasi penelitian. Saat membuat
+manifest, konversikan tanggal menjadi indeks dengan batas akhir eksklusif.
+Data validation dan test tidak digunakan untuk JEPA pretraining. Contoh
+downstream dan target H1–H100 tidak boleh melintasi batas split.
+
+### Eksperimen
+
+- Pretraining terpisah: `JEPA-US-100`, `JEPA-ID-100`, dan `JEPA-US-200`.
+- Downstream: 100 saham Indonesia dengan dua eksperimen context length,
+  **21 hari** dan **1 hari**. Pengaturan lainnya dibuat sama agar hasil dapat
+  dibandingkan.
+- Target downstream: cumulative log-return untuk horizon H1–H100.
+- Pembanding: frozen-backbone probing, full fine-tuning, random initialization,
+  dan zero-return baseline.
+
+## Isi repository dan setup laptop GPU
+
+Repository ini menyertakan tiga dataset Zarr final yang diperlukan: ID-100,
+US-100, dan US-200, beserta manifest, ticker, nama fitur, dan statistik
+normalisasinya di `data/processed/ipo_before_2015/`. Total data sekitar 136 MB;
+file terbesar sekitar 4.6 MB, sehingga tidak memerlukan Git LFS. Data OHLCV
+mentah, intermediate, checkpoint, log, dan hasil eksperimen tidak dimasukkan.
+Repository disiapkan untuk penggunaan privat bersama kolaborator; jangan
+mendistribusikan ulang dataset di luar izin yang dimiliki.
+
+Gunakan Python 3.12 dan PowerShell pada Windows. Setelah clone repository:
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+```
+
+Install PyTorch build yang sesuai dengan GPU/CUDA laptop melalui
+[selector resmi PyTorch](https://pytorch.org/get-started/locally/), lalu
+jalankan perintah instalasi PyTorch yang diberikan selector. Setelah itu,
+install dependency proyek dan package lokal:
+
+```powershell
+python -m pip install -r requirements.txt
+python -m pip install -e .
+```
+
+Pastikan instalasi PyTorch melihat GPU dan GPU mendukung bfloat16:
+
+```powershell
+python -c "import torch; print('torch:', torch.__version__); print('CUDA:', torch.cuda.is_available()); print('GPU:', torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'tidak tersedia'); print('bfloat16:', torch.cuda.is_bf16_supported() if torch.cuda.is_available() else False)"
+```
+
+Tidak perlu mengunduh atau membangun ulang dataset untuk menjalankan eksperimen.
+Periksa instalasi, ketiga dataset pretraining, dan dataset downstream:
+
+```powershell
+python -m pytest -q
+python scripts\pretrain.py --config configs\pretrain\pretrain_id_100.yaml --preflight
+python scripts\pretrain.py --config configs\pretrain\pretrain_us_100.yaml --preflight
+python scripts\pretrain.py --config configs\pretrain\pretrain_us_200.yaml --preflight
+python scripts\run_downstream.py --preflight
+python scripts\pretrain.py --config configs\pretrain\pretrain_id_100.yaml --smoke
+python scripts\run_downstream.py --smoke
+```
+
+Setelah preflight lulus dan GPU mendukung bfloat16, jalankan pretraining penuh.
+Perintah tanpa `--preflight` atau `--smoke` memulai training 200 epoch. Jika
+terhenti, tambahkan `--resume` untuk melanjutkan dari `latest.pt`.
+
+```powershell
+python scripts\pretrain.py --config configs\pretrain\pretrain_id_100.yaml
+python scripts\pretrain.py --config configs\pretrain\pretrain_us_100.yaml
+python scripts\pretrain.py --config configs\pretrain\pretrain_us_200.yaml
+```
+
+Pretraining menghasilkan snapshot `epoch_200.pt` di direktori checkpoint
+masing-masing konfigurasi. Setelah ketiga snapshot tersedia, jalankan seluruh
+matriks downstream (context 21 dan 1 hari, tiga backbone, tiga metode supervised,
+dan semua label fraction yang dikonfigurasi, ditambah zero-return baseline):
+
+```powershell
+python scripts\run_downstream.py --run --device cuda --backbone all --method all
+```
+
+Matriks penuh terdiri dari banyak run. Untuk menjalankan satu eksperimen dahulu,
+tentukan context, backbone, method, dan label fraction, misalnya:
+
+```powershell
+python scripts\run_downstream.py --run --context 21 --backbone jepa_id_100 --method frozen_backbone_probe --label-fraction 1.0 --device cuda
+```
+
+Hasil downstream disimpan di `artifacts/results/downstream/`. Output tersebut
+bersifat lokal dan diabaikan Git; setiap run menyimpan metrik, prediksi,
+konfigurasi efektif, dan riwayat training.
+
+## Rencana kerja end-to-end
+
+Pekerjaan dilakukan berurutan. Setiap tahap menghasilkan artefak yang
+divalidasi sebelum menjadi input tahap berikutnya.
+
+### Tahap 1 — Struktur kode dan konfigurasi
+
+- Pertahankan pemisahan kode referensi Mahns (`third_party`), kode penelitian
+  (`src/jepa_skripsi`), dan command runner (`scripts`).
+- Lengkapi konfigurasi untuk sumber data, periode/split, universe, fitur,
+  normalisasi, pretraining, dan downstream.
+- Jangan menyalin implementasi model upstream ke modul penelitian tanpa alasan;
+  adapter penelitian ditempatkan terpisah.
+
+**Kriteria selesai:** konfigurasi dapat dibaca dan divalidasi tanpa mengunduh
+data atau menjalankan model.
+
+### Tahap 2 — Pengunduhan dan pemeriksaan OHLCV (CPU)
+
+- Ambil daftar saham aktif dari direktori Nasdaq Trader (Nasdaq, NYSE, NYSE
+  American) dan daftar perusahaan tercatat IDX.
+- Tetapkan kelayakan universe: saham harus sudah mulai diperdagangkan sebelum
+  tanggal pertama train, **2015-01-02**, baik untuk AS maupun Indonesia.
+  Tanggal IDX diambil dari `TanggalPencatatan` pada profil resmi IDX; tanggal
+  AS menggunakan first-trade date metadata Yahoo Finance.
+- Simpan audit tanggal IPO dan daftar ticker yang lolos. Tanggal yang tidak
+  tersedia tidak dianggap memenuhi syarat dan dicatat untuk pemeriksaan.
+- Unduh OHLCV periode train saja untuk menghitung ADV semua kandidat yang lolos
+  syarat tanggal IPO.
+- Setelah ranking terbentuk, unduh OHLCV mulai 2014-06-02 sampai 2026-11-30
+  hanya untuk universe terpilih. History pra-2015 hanya dipakai menghitung
+  warm-up fitur; tensor hasil tetap dibatasi ke periode mulai 2015-01-02.
+- Simpan hasil per ticker dan status; ticker tanpa riwayat pada periode ADV
+  dicatat dan dikecualikan secara eksplisit.
+- Periksa kolom, tanggal duplikat, nilai tidak valid, serta cakupan historis.
+
+**Kriteria selesai:** data dapat diunduh/diulang, dan laporan kualitas
+menunjukkan cakupan serta masalah setiap ticker.
+
+### Tahap 3 — Seleksi fixed universe
+
+- Hitung ADV dari `Close × Volume` hanya pada periode train.
+- Pilih dan simpan daftar/ranking 100 ticker AS, 200 ticker AS, dan 100 ticker
+  Indonesia.
+- Jangan menggunakan validation atau test untuk memilih ticker.
+
+**Kriteria selesai:** universe, periode penghitungan ADV, dan aturan pemilihan
+tersimpan sebagai metadata yang dapat direproduksi.
+
+### Tahap 4 — Pembersihan panel dan feature engineering (CPU)
+
+- Selaraskan OHLCV terpilih ke kalender perdagangan per pasar; simpan validity
+  mask dan jangan menganggap observasi hilang sebagai observasi bernilai nol.
+- Implementasikan 28 fitur dalam `configs/feature_spec.yaml`, dalam urutan yang
+  tetap.
+- Gunakan hanya informasi yang tersedia pada waktu `t`; tangani warm-up
+  historis dan nilai tidak valid secara eksplisit.
+- Terapkan robust scaling lintas saham per tanggal, kemudian temporal
+  standardization dengan statistik train saja.
+- Simpan data antara dan statistik di `data/interim/` dan `data/metadata/`.
+
+**Kriteria selesai:** tes fitur, urutan kolom, mask, normalisasi, dan pencegahan
+data leakage lulus pada contoh kecil.
+
+### Tahap 5 — Dataset siap model (CPU)
+
+- Bentuk tensor `X` berukuran `[T, N, 28]` untuk US-100, ID-100, dan US-200.
+- Simpan Zarr berisi `X`, `Close` split-adjusted, dan validity mask; sertakan
+  ticker, kalender/tanggal, statistik normalisasi, dan manifest split di
+  `data/processed/`.
+- Validasi jumlah aset/fitur, tanggal dan indeks split, NaN/Inf, serta kesesuaian
+  dengan loader `equitiesjepa`.
+
+**Kriteria selesai:** dataset Zarr dapat dibuka dan batch kecil dapat dibaca
+tanpa menjalankan training atau membutuhkan GPU.
+
+### Menjalankan pipeline data otomatis
+
+Dataset final untuk menjalankan pretraining/downstream sudah disertakan di
+repository, jadi tahap berikut bersifat opsional jika ingin membangun ulang
+dataset dari sumber OHLCV atau memperbaruinya.
+
+Daftar ticker aktif dibangun oleh skrip dari direktori bursa, tidak perlu
+menyusun CSV kandidat manual.
+
+```powershell
+python -m pip install -r requirements-data.txt
+python -m pip install -e .
+python scripts\build_candidate_tickers.py --market us
+python scripts\build_candidate_tickers.py --market id
+python scripts\filter_ipo_candidates.py --market us
+python scripts\filter_ipo_candidates.py --market id
+python scripts\download_ohlcv.py --market us --stage adv
+python scripts\download_ohlcv.py --market id --stage adv
+python scripts\select_universe.py --market us
+python scripts\select_universe.py --market id
+python scripts\download_ohlcv.py --market us --stage selected --universe-size 200
+python scripts\download_ohlcv.py --market id --stage selected --universe-size 100
+python scripts\prepare_dataset.py --market us --universe-size 100
+python scripts\prepare_dataset.py --market us --universe-size 200
+python scripts\prepare_dataset.py --market id --universe-size 100
+```
+
+Filter IPO dijalankan sebelum unduhan ADV pada run baru. Untuk data yang sudah
+ada, file OHLCV di `data/raw_adv/` dapat digunakan ulang untuk menghitung
+ranking yang sudah disaring; file tidak perlu dihapus atau diunduh ulang.
+Unduhan periode penuh yang sudah ada juga dapat digunakan ulang untuk ticker
+yang tetap terpilih. History OHLCV dengan warm-up tersimpan terpisah di
+`data/raw_with_warmup/`; data raw lama tetap dipertahankan. Dataset model
+ditulis ke `data/processed/ipo_before_2015/`.
+
+### Status pipeline data CPU
+
+Filter IPO ketat (`tanggal IPO < 2015-01-02`) sudah diterapkan sebelum ranking.
+Hasil seleksi saat ini:
+
+- AS: 5.297 kandidat common stock, 2.660 lolos filter IPO, dan 2.659 memiliki
+  data ADV valid; universe top-100 dan top-200 sudah dibuat ulang.
+- Indonesia: 943 kandidat, 450 lolos filter IPO, dan 432 memiliki data ADV
+  valid; universe top-100 sudah dibuat ulang.
+- Zarr filtered tersedia di `data/processed/ipo_before_2015/`:
+  US-100 `[2995, 100, 28]`, US-200 `[2995, 200, 28]`, dan ID-100
+  `[2930, 100, 28]`. Ketiganya mencakup tanggal model 2015-01-02–2026-11-30;
+  history mulai 2014-06-02 hanya dipakai untuk warm-up fitur.
+- Loader downstream CPU sudah diuji untuk context length 1 dan 21 pada train,
+  validation, dan test; target H1-H100 tetap dimask dan dibatasi per split.
+- Setelah dataset baru tervalidasi, Zarr dan ranking lama yang belum memakai
+  filter IPO dihapus. Data raw dan audit IPO tetap dipertahankan.
+
+Catatan sumber: refresh live direktori Nasdaq Trader gagal karena koneksi
+terputus. Daftar AS yang dipakai adalah snapshot kandidat yang sebelumnya
+berhasil diambil, dengan filter common-stock yang sudah diperbaiki. Segarkan
+daftar dengan `build_candidate_tickers.py --market us` sebelum pembaruan
+universe berikutnya. Training GPU belum dijalankan.
+
+Daftar kandidat mencerminkan perusahaan yang aktif saat daftar diambil; emiten
+yang sudah delisting dan tidak ada lagi di daftar aktif tidak termasuk. Karena
+itu hasilnya memiliki keterbatasan survivorship bias. Unduhan dapat diulang:
+ticker yang sudah memiliki CSV lokal dilewati kecuali opsi `--force` digunakan.
+Periksa status unduhan, `missing_adv_data.csv`, dan ranking sebelum membangun
+dataset.
+
+### Tahap 6 — Downstream dataset dan model
+
+- Bentuk sliding window untuk kedua context length: 21 dan 1 hari.
+- Hitung target `log(Close[t+h] / Close[t])`, `h=1..100`, dari OHLC Yahoo yang
+  split-adjusted dan tidak disesuaikan terhadap dividen. Jangan gunakan
+  `Adj Close`.
+- Mask target yang tidak tersedia atau keluar dari split.
+- Loader sliding-window membatasi konteks dan seluruh target H1–H100 pada split
+  yang sama.
+- Model menggabungkan CLS pasar dari temporal encoder JEPA (128 dimensi),
+  fitur 28-dimensi pada hari terakhir, dan ticker embedding (16 dimensi).
+  Vektor 172-dimensi masuk ke shared head `172 → 128 → 64 → 100`; setiap
+  hidden block memakai Linear, LayerNorm, GELU, dan Dropout 0.1. Tidak ada GRU
+  per aset. Probe membekukan tokenizer dan encoder JEPA; full fine-tuning
+  melatih backbone; random initialization memakai arsitektur yang sama tanpa
+  bobot pretraining.
+- Trainer memakai AdamW (batch 32, maksimum 200 epoch, weight decay 0.01),
+  masked MSE, gradient clipping 1.0, dan early stopping patience 10. WSD
+  memakai warmup 10 epoch, stabil sampai 20 epoch terakhir, lalu decay 20
+  epoch. Karena rancangan tidak menetapkan batas LR warmup/decay, dipakai
+  rasio yang dipilih: awal `0.002 × peak` dan akhir `0.02 × peak`. LR peak
+  backbone adalah `1e-5`; ticker embedding dan head masing-masing `5e-4`.
+  Checkpoint JEPA downstream-nya adalah snapshot epoch 200; checkpoint
+  downstream terbaik dan early stopping dipilih hanya dari validation loss.
+  Label fractions memakai subset forecast origins yang tetap/deterministik.
+- Evaluasi menyimpan MAE/RMSE tiap horizon, ringkasan H1/H21/H63/H100,
+  prediksi test, dan kelompok volatilitas tertil yang dibentuk dari train saja.
+  Zero-return baseline tidak dilatih.
+
+Jalankan validasi dan smoke test CPU:
+
+```powershell
+python scripts\run_downstream.py --preflight
+python scripts\run_downstream.py --smoke
+```
+
+Smoke test memakai dua sampel dan random initialization; ini memvalidasi
+integrasi, bukan kualitas prediksi. Eksperimen penuh harus dinyatakan eksplisit
+dengan `--run`, misalnya:
+
+```powershell
+python scripts\run_downstream.py --run --context 21 --backbone jepa_id_100 --method frozen_backbone_probe --label-fraction 1.0 --device cuda
+```
+
+Eksperimen frozen/full fine-tuning membutuhkan checkpoint pretraining yang
+sudah tersedia. Sampai checkpoint GPU dibuat, random initialization dan
+zero-return baseline dapat dijalankan sendiri. Label fraction mengatur jumlah
+forecast origins train yang dipakai, bukan jumlah sel target valid; jumlah
+origin aktual dicatat di metadata hasil.
+
+**Kriteria selesai:** tes CPU untuk bentuk input/target, masking split, forward
+model, loss, pemuatan checkpoint, konfigurasi optimizer/WSD, preflight data
+aktual, dan downstream CPU-smoke test lulus. Evaluasi ilmiah penuh belum
+dijalankan.
+
+### Tahap 7 — Pretraining dan training penuh (ditunda sampai GPU tersedia)
+
+- Runner `scripts/pretrain.py` menghubungkan ketiga konfigurasi dengan trainer
+  upstream dan adapter Zarr/masking milik proyek.
+- Training mengikuti tabel: AdamW, LR maksimum `5e-4`, awal `1e-6`, akhir
+  `1e-5`, weight decay `0.04`, betas `(0.9, 0.999)`, clipping `1.0`, batch
+  `128`, 8.192 sampel/epoch, dan 200 epoch. WSD memakai warmup 10, stabil 170,
+  dan annealing 20 epoch; EMA bergerak dari `0.996` ke `0.9999`. Scheduler
+  menerapkan LR awal sebelum update pertama dan LR akhir pada update terakhir.
+  Mixed precision memakai bfloat16 dan runner memeriksa dukungan GPU.
+- Pretraining tidak memakai validation untuk memilih checkpoint. `best.pt`
+  tetap dicatat berdasarkan training loss, tetapi downstream menggunakan
+  snapshot final `epoch_200.pt` dan memilih checkpoint downstream berdasarkan
+  validation loss.
+- Ketiga konfigurasi menetapkan bobot tiga pola structured mask sama rata
+  (`[1, 1, 1]`). Dokumen rancangan tidak menentukan proporsi sampling, jadi
+  bobot ini adalah keputusan eksperimen yang harus dikonfirmasi sebelum
+  training penuh.
+- Jalankan preflight CPU untuk memvalidasi konfigurasi, manifest, split train,
+  fitur, dan sampel Zarr tanpa memuat PyTorch:
+
+  ```powershell
+  python scripts\pretrain.py --config configs\pretrain\pretrain_id_100.yaml --preflight
+  python scripts\pretrain.py --config configs\pretrain\pretrain_us_100.yaml --preflight
+  python scripts\pretrain.py --config configs\pretrain\pretrain_us_200.yaml --preflight
+  ```
+
+- `--smoke` membatasi training menjadi satu epoch dan dua sampel di CPU dengan
+  checkpoint sementara. Training penuh ditolak oleh runner jika CUDA tidak
+  tersedia; gunakan `--config ...` tanpa flag mode saat GPU siap.
+- Jalankan eksperimen downstream untuk checkpoint yang telah ditetapkan.
+
+**Catatan:** preflight dan satu-epoch CPU smoke test untuk ketiga konfigurasi
+telah lulus, bersama tes adapter. Smoke test hanya memverifikasi jalur integrasi
+dengan dua sampel; hasil loss/collapse pada batch sekecil ini bukan evaluasi
+kualitas model. Training penuh di GPU belum dijalankan dan tetap menunggu
+perangkat/environment GPU yang sesuai.
+
+### Tahap 8 — Evaluasi dan hasil penelitian
+
+- Untuk downstream, pilih checkpoint berdasarkan validation loss dan gunakan
+  test sekali untuk evaluasi akhir. Checkpoint JEPA pretraining tetap snapshot
+  epoch 200; validation tidak dipakai memilih checkpoint pretraining.
+- Hitung MAE dan RMSE untuk H1–H100; laporkan H1, H21, H63, dan H100.
+- Bandingkan context length, checkpoint pretraining, baseline, proporsi label,
+  dan kelompok volatilitas.
+- Simpan tabel, grafik, konfigurasi, dan ringkasan hasil di `artifacts/results/`.
+
+**Kriteria selesai:** hasil dapat direproduksi dari konfigurasi, log, dan
+metadata; tidak ada keputusan model yang menggunakan test set.
+
+## Pemisahan direktori
+
+- `data/`: hanya dataset final Zarr di `data/processed/ipo_before_2015/` yang
+  masuk repository; OHLCV mentah, intermediate, dan audit lokal diabaikan Git.
+- `src/jepa_skripsi/`: implementasi reusable untuk data, downstream, dan adapter.
+- `scripts/`: entry point untuk menjalankan tahapan; bukan tempat menggandakan
+  logika inti.
+- `configs/`: parameter eksperimen dan spesifikasi fitur.
+- `third_party/equities-jepa/`: kode upstream Mahns dan lisensinya, tanpa
+  dataset upstream.
+- `artifacts/`: checkpoint, log, dan hasil eksperimen lokal; tidak masuk Git.
+- `tests/`: tes unit/integrasi untuk pipeline dan pencegahan leakage.
+
+## Status saat ini
+
+- [x] Struktur proyek, konfigurasi awal, dan folder kode upstream telah dibuat.
+- [x] Split waktu, periode mulai 2015, harga split-adjusted tanpa dividen, dan dua context
+  length ditetapkan untuk rencana.
+- [x] Pipeline CPU untuk download, seleksi ADV, 28 fitur, normalisasi, dan
+  ekspor Zarr sudah disiapkan beserta tes sintetis.
+- [x] Dataset tersimpan juga memuat `Close` split-adjusted dan pembentuk
+  sliding window downstream yang menjaga batas split.
+- [x] Penemuan otomatis ticker aktif dari direktori Nasdaq Trader dan IDX serta
+  ranking ADV bertahap sudah diimplementasikan.
+- [x] Filter IPO sebelum 2015-01-02 sudah diimplementasikan. Hasil IDX:
+  450 ticker lolos, 432 memiliki ADV valid, dan top-100 filtered sudah
+  disiapkan ke Zarr.
+- [x] Kandidat AS telah difilter ke 5.297 common stock; 2.660 lolos IPO dan
+  2.659 memiliki ADV valid. Top-100/top-200 filtered sudah dibuat.
+- [x] History warm-up mulai 2014-06-02 telah diunduh untuk universe terpilih;
+  tensor model dimulai tepat pada 2015-01-02.
+- [x] Dataset filtered final: US-100 `(2995, 100, 28)`, US-200
+  `(2995, 200, 28)`, dan ID-100 `(2930, 100, 28)`.
+- [x] Zarr lama tanpa filter IPO dan ranking cadangan lama sudah dihapus setelah
+  dataset baru lolos verifikasi. Raw lama, raw warm-up, dan audit IPO tetap ada.
+- [x] Status ticker tanpa data train tersimpan di
+  `data/metadata/{us,id}/missing_adv_data.csv`; status unduhan tersedia di
+  `data/raw_adv/{us,id}/download_status.csv`.
+- [x] Adapter Zarr, masking terstruktur, runner preflight, dan konfigurasi
+  pretraining ID-100/US-100/US-200 sudah terhubung. Preflight dan CPU smoke
+  test lulus untuk ketiganya; training penuh GPU belum dijalankan.
+- [x] Model downstream sesuai rancangan (CLS + fitur hari terakhir + ticker
+  embedding dan shared MLP), frozen probe, full fine-tuning, random
+  initialization, zero baseline, WSD, early stopping validation, label
+  fractions, metrik H1-H100, kelompok volatilitas, dan runner sudah
+  diimplementasikan. Tes, preflight, dan smoke CPU lulus; hasil penelitian
+  penuh belum tersedia.
+- [ ] Uji environment/training GPU ditunda sampai perangkat tersedia.
+
+Prioritas berikutnya adalah menyelesaikan keputusan metodologi mask, menjalankan
+pretraining penuh saat GPU tersedia, lalu menjalankan matriks downstream dan
+melaporkan hasil evaluasi test tanpa tuning berdasarkan test.

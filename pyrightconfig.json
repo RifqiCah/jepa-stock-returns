@@ -1,0 +1,6 @@
+{
+  "include": ["src", "scripts", "tests"],
+  "exclude": ["third_party", "data", "artifacts"],
+  "extraPaths": ["src", "third_party/equities-jepa"],
+  "typeCheckingMode": "standard"
+}
