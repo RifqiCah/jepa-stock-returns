@@ -5,8 +5,9 @@ import pandas as pd
 import pytest
 import torch
 from torch import nn
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, Dataset
 
+from scripts import run_downstream
 from jepa_skripsi.downstream.evaluation import (
     calculate_metrics,
     calculate_total_metrics,
@@ -66,6 +67,25 @@ def _forecast_dataset(
         context_length,
         horizon,
     )
+
+
+class _TinyEvaluationDataset(Dataset):
+    def __init__(self, split: str) -> None:
+        self.split = split
+
+    def __len__(self) -> int:
+        return 1
+
+    def __getitem__(self, index: int) -> dict[str, object]:
+        return {
+            "features": torch.zeros((1, 1, 1), dtype=torch.float32),
+            "asset_mask": torch.ones((1, 1), dtype=torch.bool),
+            "targets": torch.tensor([[0.1, 0.2]], dtype=torch.float32),
+            "target_mask": torch.ones((1, 2), dtype=torch.bool),
+            "base_close": torch.tensor([100.0], dtype=torch.float32),
+            "future_close": torch.tensor([[110.0, 120.0]], dtype=torch.float32),
+            "origin_date": f"{self.split}-date",
+        }
 
 
 def test_market_forecaster_returns_asset_and_horizon_dimensions() -> None:
@@ -286,6 +306,62 @@ def test_total_metrics_pool_valid_targets_across_horizons() -> None:
     assert metrics["n_valid"] == 4
     assert metrics["mae"] == pytest.approx(1.5)
     assert metrics["rmse"] == pytest.approx(np.sqrt(3.5))
+
+
+def test_downstream_saves_metrics_for_each_split_but_only_test_predictions(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(run_downstream, "PROJECT_ROOT", tmp_path)
+    dataset_cache = {
+        (21, split): _TinyEvaluationDataset(split)
+        for split in ("train", "validation", "test")
+    }
+    config = {
+        "training": {"seed": 7, "batch_size": 1, "num_workers": 0},
+        "data": {
+            "market": "id",
+            "price_currency": "IDR",
+            "zarr_path": str(tmp_path / "data" / "id_100" / "features.zarr"),
+            "prediction_horizons": [1, 2],
+            "max_assets": 1,
+            "feature_count": 1,
+        },
+        "model": {},
+        "pretraining": {"configs": {}, "checkpoints": {}},
+        "evaluation": {
+            "group_by_volatility": False,
+            "report_horizons": [1, 2],
+            "save_predictions": True,
+        },
+        "output": {"directory": str(tmp_path / "results")},
+    }
+
+    run_downstream._run_one(
+        config=config,
+        dataset_cache=dataset_cache,
+        context=21,
+        backbone_name="none",
+        method="zero_return_baseline",
+        label_fraction=None,
+        device=torch.device("cpu"),
+        smoke=False,
+        volatility_groups=np.asarray(["low_vol"]),
+        tickers=["AAA"],
+    )
+
+    run_dir = next((tmp_path / "results").iterdir())
+    split_metrics = pd.read_csv(run_dir / "split_metrics.csv")
+    split_totals = pd.read_csv(run_dir / "split_total_metrics.csv")
+    assert set(split_metrics["split"]) == {"train", "validation", "test"}
+    assert set(split_totals["split"]) == {"train", "validation", "test"}
+    assert split_metrics.groupby("split")["origin_count"].first().to_dict() == {
+        "train": 1,
+        "validation": 1,
+        "test": 1,
+    }
+    assert set(pd.read_csv(run_dir / "metrics.csv")["horizon"]) == {1, 2}
+    with np.load(run_dir / "predictions.npz") as predictions:
+        assert predictions["origin_dates"].tolist() == ["test-date"]
 
 
 def test_pretrained_backbone_loads_tokenizer_and_encoder_states(tmp_path) -> None:

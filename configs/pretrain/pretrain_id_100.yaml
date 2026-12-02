@@ -28,7 +28,7 @@ data:
   max_assets: 100
   clip_length: 21
   samples_per_epoch: 8192
-  batch_size: 128
+  batch_size: 32
   num_workers: 8
   pin_memory: true
 

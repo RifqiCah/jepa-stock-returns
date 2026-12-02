@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import argparse
 import copy
+from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime
 import importlib
 import math
 import os
 import sys
 import tempfile
+import traceback
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, TextIO
 
 import yaml
 
@@ -164,6 +167,47 @@ def _load_torch() -> Any:
     return torch
 
 
+class _Tee:
+    def __init__(self, console: TextIO, log_file: TextIO) -> None:
+        self.console = console
+        self.log_file = log_file
+
+    @property
+    def encoding(self) -> str | None:
+        return self.console.encoding
+
+    def write(self, text: str) -> int:
+        self.console.write(text)
+        self.log_file.write(text)
+        self.flush()
+        return len(text)
+
+    def flush(self) -> None:
+        self.console.flush()
+        self.log_file.flush()
+
+    def isatty(self) -> bool:
+        return self.console.isatty()
+
+
+def _run_with_artifact_log(config_path: Path, run: Callable[[], None]) -> None:
+    log_dir = PROJECT_ROOT / "artifacts" / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    timestamp = datetime.now().astimezone().strftime("%Y%m%d_%H%M%S_%f")
+    log_path = log_dir / f"{config_path.stem}_{timestamp}.log"
+
+    with log_path.open("w", encoding="utf-8", buffering=1) as log_file:
+        stdout = _Tee(sys.stdout, log_file)
+        stderr = _Tee(sys.stderr, log_file)
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            print(f"Run log: {log_path}")
+            try:
+                run()
+            except BaseException:
+                traceback.print_exc(file=log_file)
+                raise
+
+
 def _run_training(
     config: dict[str, Any],
     config_path: Path,
@@ -274,12 +318,15 @@ def main() -> int:
         )
         return 0
 
-    _run_training(
-        config,
+    _run_with_artifact_log(
         config_path,
-        smoke=args.smoke,
-        resume=args.resume,
-        use_wandb=args.wandb,
+        lambda: _run_training(
+            config,
+            config_path,
+            smoke=args.smoke,
+            resume=args.resume,
+            use_wandb=args.wandb,
+        ),
     )
     return 0
 

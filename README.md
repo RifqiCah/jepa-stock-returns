@@ -104,7 +104,10 @@ python scripts\run_downstream.py --config configs\downstream\forecast_us_200.yam
 
 Setelah preflight lulus dan GPU mendukung bfloat16, jalankan pretraining penuh.
 Perintah tanpa `--preflight` atau `--smoke` memulai training 200 epoch. Jika
-terhenti, tambahkan `--resume` untuk melanjutkan dari `latest.pt`.
+terhenti, tambahkan `--resume` untuk melanjutkan dari `latest.pt`. Output
+training penuh tetap tampil di terminal dan otomatis disimpan sebagai log
+gabungan stdout/stderr di `artifacts/logs/`, dengan nama berdasarkan config dan
+waktu mulai run. Log tetap dibuat jika training gagal.
 
 ```powershell
 python scripts\pretrain.py --config configs\pretrain\pretrain_id_100.yaml
@@ -134,11 +137,15 @@ python scripts\run_downstream.py --config configs\downstream\forecast_id.yaml --
 
 Hasil downstream disimpan terpisah di
 `artifacts/results/downstream/{id_100,us_100,us_200}/`. Setiap run menyimpan
-MAE/RMSE cumulative log-return dan harga dalam mata uang pasar, baik agregat
-semua horizon maupun per horizon, prediksi, konfigurasi efektif, dan riwayat
-training. `total_metrics.csv` dan `price_total_metrics.csv` berisi tabel total;
-`metrics.csv` dan `price_metrics.csv` berisi hasil per horizon. Output bersifat
-lokal dan diabaikan Git.
+MAE/RMSE cumulative log-return dan harga dalam mata uang pasar untuk split
+train, validation, dan test, baik agregat semua horizon maupun per horizon.
+`split_total_metrics.csv` dan `split_price_total_metrics.csv` berisi agregat
+semua split; `split_metrics.csv` dan `split_price_metrics.csv` berisi hasil per
+horizon dan split. File lama `total_metrics.csv`, `price_total_metrics.csv`,
+`metrics.csv`, dan `price_metrics.csv` tetap berisi hasil test. Prediksi mentah
+hanya disimpan untuk test di `predictions.npz`; `history.csv` mencatat loss
+train/validation per epoch. Run metadata dan konfigurasi efektif juga
+disimpan. Output bersifat lokal dan diabaikan Git.
 
 ## Rencana kerja end-to-end
 

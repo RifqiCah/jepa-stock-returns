@@ -294,6 +294,10 @@ def _run_one(
         "volatility_groups": dict(zip(tickers, volatility_groups.tolist())),
         "data_config": config["data"],
         "model_config": config["model"],
+        "evaluated_splits": ["train", "validation", "test"],
+        "saved_prediction_splits": (
+            ["test"] if config["evaluation"].get("save_predictions", True) else []
+        ),
     }
 
     if smoke:
@@ -339,6 +343,13 @@ def _run_one(
         num_workers=num_workers,
         seed=seed,
     )
+    train_evaluation_loader = _dataloader(
+        train_dataset,
+        batch_size=batch_size,
+        shuffle=False,
+        num_workers=num_workers,
+        seed=seed,
+    )
     validation_loader = _dataloader(
         validation_dataset,
         batch_size=batch_size,
@@ -354,9 +365,8 @@ def _run_one(
         seed=seed,
     )
 
-    if method == "zero_return_baseline":
-        predictions = collect_predictions(None, test_loader, device)
-    else:
+    model: MarketForecaster | None = None
+    if method != "zero_return_baseline":
         pretrain_config = _load_yaml(
             config["pretraining"]["configs"][backbone_name]
         )
@@ -393,19 +403,125 @@ def _run_one(
             run_metadata=result_metadata,
         )
         pd.DataFrame(history).to_csv(run_dir / "history.csv", index=False)
-        predictions = collect_predictions(model, test_loader, device)
 
-    metric_rows = calculate_metrics(
-        predictions["targets"],
-        predictions["predictions"],
-        predictions["target_mask"],
-        volatility_groups=(
-            volatility_groups
-            if config["evaluation"].get("group_by_volatility", False)
-            else None
-        ),
+    volatility_groups_for_metrics = (
+        volatility_groups
+        if config["evaluation"].get("group_by_volatility", False)
+        else None
     )
-    metrics = pd.DataFrame(metric_rows)
+    split_metric_rows = []
+    split_price_metric_rows = []
+    split_total_metric_rows = []
+    split_price_total_metric_rows = []
+    test_predictions = None
+    test_price_forecasts = None
+    test_metric_rows = None
+    test_price_metric_rows = None
+    test_total_metrics = None
+    test_total_price_metrics = None
+    evaluation_loaders = {
+        "train": train_evaluation_loader,
+        "validation": validation_loader,
+        "test": test_loader,
+    }
+
+    for split, loader in evaluation_loaders.items():
+        predictions = collect_predictions(model, loader, device)
+        price_forecasts = reconstruct_price_forecasts(predictions)
+        origin_count = int(predictions["predictions"].shape[0])
+
+        metric_rows = calculate_metrics(
+            predictions["targets"],
+            predictions["predictions"],
+            predictions["target_mask"],
+            volatility_groups=volatility_groups_for_metrics,
+        )
+        price_metric_rows = calculate_metrics(
+            price_forecasts["targets"],
+            price_forecasts["predictions"],
+            price_forecasts["target_mask"],
+            volatility_groups=volatility_groups_for_metrics,
+        )
+        total_metrics = calculate_total_metrics(
+            predictions["targets"],
+            predictions["predictions"],
+            predictions["target_mask"],
+        )
+        total_price_metrics = calculate_total_metrics(
+            price_forecasts["targets"],
+            price_forecasts["predictions"],
+            price_forecasts["target_mask"],
+        )
+
+        split_metric_rows.extend(
+            {
+                "run": run_name,
+                "split": split,
+                "origin_count": origin_count,
+                **row,
+            }
+            for row in metric_rows
+        )
+        split_price_metric_rows.extend(
+            {
+                "run": run_name,
+                "split": split,
+                "origin_count": origin_count,
+                "price_currency": config["data"]["price_currency"],
+                **row,
+            }
+            for row in price_metric_rows
+        )
+        split_total_metric_rows.append(
+            {
+                "run": run_name,
+                "split": split,
+                "origin_count": origin_count,
+                **total_metrics,
+            }
+        )
+        split_price_total_metric_rows.append(
+            {
+                "run": run_name,
+                "split": split,
+                "origin_count": origin_count,
+                "price_currency": config["data"]["price_currency"],
+                **total_price_metrics,
+            }
+        )
+
+        if split == "test":
+            test_predictions = predictions
+            test_price_forecasts = price_forecasts
+            test_metric_rows = metric_rows
+            test_price_metric_rows = price_metric_rows
+            test_total_metrics = total_metrics
+            test_total_price_metrics = total_price_metrics
+
+    if (
+        test_predictions is None
+        or test_price_forecasts is None
+        or test_metric_rows is None
+        or test_price_metric_rows is None
+        or test_total_metrics is None
+        or test_total_price_metrics is None
+    ):
+        raise RuntimeError("Downstream evaluation did not produce test results.")
+
+    pd.DataFrame(split_metric_rows).to_csv(
+        run_dir / "split_metrics.csv", index=False
+    )
+    pd.DataFrame(split_price_metric_rows).to_csv(
+        run_dir / "split_price_metrics.csv", index=False
+    )
+    pd.DataFrame(split_total_metric_rows).to_csv(
+        run_dir / "split_total_metrics.csv", index=False
+    )
+    pd.DataFrame(split_price_total_metric_rows).to_csv(
+        run_dir / "split_price_total_metrics.csv", index=False
+    )
+
+    metrics = pd.DataFrame(test_metric_rows)
     metrics.insert(0, "run", run_name)
     metrics.to_csv(run_dir / "metrics.csv", index=False)
     report_horizons = [
@@ -413,18 +529,7 @@ def _run_one(
     ]
     summary = metrics[metrics["horizon"].isin(report_horizons)]
     summary.to_csv(run_dir / "summary_horizons.csv", index=False)
-    price_forecasts = reconstruct_price_forecasts(predictions)
-    price_metric_rows = calculate_metrics(
-        price_forecasts["targets"],
-        price_forecasts["predictions"],
-        price_forecasts["target_mask"],
-        volatility_groups=(
-            volatility_groups
-            if config["evaluation"].get("group_by_volatility", False)
-            else None
-        ),
-    )
-    price_metrics = pd.DataFrame(price_metric_rows)
+    price_metrics = pd.DataFrame(test_price_metric_rows)
     price_metrics.insert(0, "price_currency", config["data"]["price_currency"])
     price_metrics.insert(0, "run", run_name)
     price_metrics.to_csv(run_dir / "price_metrics.csv", index=False)
@@ -432,34 +537,24 @@ def _run_one(
         price_metrics["horizon"].isin(report_horizons)
     ]
     price_summary.to_csv(run_dir / "price_summary_horizons.csv", index=False)
-    total_metrics = calculate_total_metrics(
-        predictions["targets"],
-        predictions["predictions"],
-        predictions["target_mask"],
-    )
-    pd.DataFrame([{"run": run_name, **total_metrics}]).to_csv(
+    pd.DataFrame([{"run": run_name, **test_total_metrics}]).to_csv(
         run_dir / "total_metrics.csv", index=False
-    )
-    total_price_metrics = calculate_total_metrics(
-        price_forecasts["targets"],
-        price_forecasts["predictions"],
-        price_forecasts["target_mask"],
     )
     pd.DataFrame(
         [
             {
                 "run": run_name,
                 "price_currency": config["data"]["price_currency"],
-                **total_price_metrics,
+                **test_total_price_metrics,
             }
         ]
     ).to_csv(run_dir / "price_total_metrics.csv", index=False)
     if config["evaluation"].get("save_predictions", True):
         save_predictions(
             run_dir / "predictions.npz",
-            predictions,
+            test_predictions,
             tickers,
-            price_forecasts=price_forecasts,
+            price_forecasts=test_price_forecasts,
             price_currency=config["data"]["price_currency"],
         )
     (run_dir / "experiment_config.yaml").write_text(
@@ -469,8 +564,8 @@ def _run_one(
         json.dumps(result_metadata, indent=2), encoding="utf-8"
     )
     print(
-        f"{run_name}: overall return MAE={total_metrics['mae']:.6f}; "
-        f"price MAE={total_price_metrics['mae']:.6f} "
+        f"{run_name}: overall return MAE={test_total_metrics['mae']:.6f}; "
+        f"price MAE={test_total_price_metrics['mae']:.6f} "
         f"{config['data']['price_currency']}; "
         f"results={run_dir}"
     )
