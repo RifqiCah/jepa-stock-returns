@@ -7,7 +7,11 @@ import torch
 from torch import nn
 from torch.utils.data import DataLoader
 
-from jepa_skripsi.downstream.evaluation import calculate_metrics
+from jepa_skripsi.downstream.evaluation import (
+    calculate_metrics,
+    calculate_total_metrics,
+    reconstruct_price_forecasts,
+)
 from jepa_skripsi.downstream.model import (
     MarketForecaster,
     _vendor_models,
@@ -80,6 +84,52 @@ def test_market_forecaster_returns_asset_and_horizon_dimensions() -> None:
     prediction = model(features, asset_mask)
 
     assert prediction.shape == (4, 2, 5)
+
+
+def test_forecast_window_exposes_prices_for_price_level_evaluation() -> None:
+    sample = _forecast_dataset(0, 8, context_length=2, horizon=2)[0]
+
+    assert sample["base_close"].shape == (2,)
+    assert sample["future_close"].shape == (2, 2)
+    np.testing.assert_allclose(
+        np.log(sample["future_close"] / sample["base_close"][:, None]),
+        sample["targets"],
+        rtol=1e-6,
+    )
+
+
+def test_price_reconstruction_converts_log_returns_to_close_prices() -> None:
+    base_close = np.asarray([[10.0, 100.0]])
+    future_close = np.asarray([[[11.0, 12.0], [90.0, 110.0]]])
+    returns = np.log(future_close / base_close[:, :, None])
+    forecasts = {
+        "predictions": returns.copy(),
+        "targets": returns,
+        "target_mask": np.ones_like(returns, dtype=bool),
+        "base_close": base_close,
+        "future_close": future_close,
+    }
+
+    prices = reconstruct_price_forecasts(forecasts)
+
+    np.testing.assert_allclose(prices["predictions"], future_close)
+    np.testing.assert_allclose(prices["targets"], future_close)
+    assert prices["target_mask"].all()
+
+
+def test_price_reconstruction_rejects_overflowing_return_forecasts() -> None:
+    base_close = np.asarray([[10.0]])
+    future_close = np.asarray([[[11.0]]])
+    forecasts = {
+        "predictions": np.asarray([[[1000.0]]]),
+        "targets": np.asarray([[[np.log(1.1)]]]),
+        "target_mask": np.ones((1, 1, 1), dtype=bool),
+        "base_close": base_close,
+        "future_close": future_close,
+    }
+
+    with pytest.raises(ValueError, match="overflowed"):
+        reconstruct_price_forecasts(forecasts)
 
 
 def test_invalid_asset_history_cannot_affect_its_forecast() -> None:
@@ -224,6 +274,18 @@ def test_metrics_cover_requested_volatility_groups() -> None:
         "high_vol",
     }
     assert all(row["mae"] == pytest.approx(1.0) for row in rows)
+
+
+def test_total_metrics_pool_valid_targets_across_horizons() -> None:
+    targets = np.asarray([[[0.0, 2.0], [1.0, 3.0]]])
+    predictions = np.zeros_like(targets)
+    target_mask = np.ones_like(targets, dtype=bool)
+
+    metrics = calculate_total_metrics(targets, predictions, target_mask)
+
+    assert metrics["n_valid"] == 4
+    assert metrics["mae"] == pytest.approx(1.5)
+    assert metrics["rmse"] == pytest.approx(np.sqrt(3.5))
 
 
 def test_pretrained_backbone_loads_tokenizer_and_encoder_states(tmp_path) -> None:

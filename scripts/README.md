@@ -82,8 +82,10 @@ python scripts\prepare_dataset.py --market id --universe-size 100
 8. Jalankan preflight, smoke test, lalu training GPU menggunakan konfigurasi
    di `configs/pretrain/`; perintah lengkap ada di root `README.md`.
 9. Setelah tersedia checkpoint `epoch_200.pt`, jalankan downstream untuk
-   context length 1 atau 21. Model, trainer, checkpoint selection via
-   validation, dan evaluasi H1-H100 sudah tersedia di `jepa_skripsi.downstream`.
+   konfigurasi ID-100, US-100, dan US-200 dengan context length 1 atau 21.
+   Model, trainer, checkpoint selection via validation, serta evaluasi
+   cumulative log-return dan harga native-currency H1-H100 tersedia di
+   `jepa_skripsi.downstream`.
 
 Untuk menghindari look-ahead, ranking ADV hanya memakai train. Cross-sectional
 scaling dilakukan per tanggal; mean/std temporal hanya difit dari train.

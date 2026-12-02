@@ -1,5 +1,6 @@
 data:
   market: "id"
+  price_currency: "IDR"
   data_config: "configs/data.yaml"
   zarr_path: "data/processed/ipo_before_2015/id_100/features.zarr"
   max_assets: 100
@@ -71,4 +72,4 @@ evaluation:
   save_predictions: true
 
 output:
-  directory: "artifacts/results/downstream"
+  directory: "artifacts/results/downstream/id_100"

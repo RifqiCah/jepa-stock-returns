@@ -1,7 +1,7 @@
 # Rencana Proyek JEPA Pretraining dan Downstream Forecasting
 
 Repositori penelitian untuk pretraining JEPA pada saham AS dan Indonesia, lalu
-mengevaluasi representasinya pada forecasting saham Indonesia. Implementasi
+mengevaluasi representasinya pada forecasting saham Indonesia dan AS. Implementasi
 referensi Mahns disertakan di `third_party/equities-jepa` beserta lisensinya;
 dataset dari repositori upstream tidak disalin.
 
@@ -43,10 +43,11 @@ downstream dan target H1–H100 tidak boleh melintasi batas split.
 ### Eksperimen
 
 - Pretraining terpisah: `JEPA-US-100`, `JEPA-ID-100`, dan `JEPA-US-200`.
-- Downstream: 100 saham Indonesia dengan dua eksperimen context length,
-  **21 hari** dan **1 hari**. Pengaturan lainnya dibuat sama agar hasil dapat
-  dibandingkan.
-- Target downstream: cumulative log-return untuk horizon H1–H100.
+- Downstream: ID-100, US-100, dan US-200; masing-masing diuji dengan context
+  length **21 hari** dan **1 hari**.
+- Target downstream: cumulative log-return H1–H100. Harga prediksi
+  direkonstruksi dari return dan harga `Close` pada origin, lalu dilaporkan
+  dalam mata uang pasar dataset: IDR untuk Indonesia dan USD untuk AS.
 - Pembanding: frozen-backbone probing, full fine-tuning, random initialization,
   dan zero-return baseline.
 
@@ -92,9 +93,13 @@ python -m pytest -q
 python scripts\pretrain.py --config configs\pretrain\pretrain_id_100.yaml --preflight
 python scripts\pretrain.py --config configs\pretrain\pretrain_us_100.yaml --preflight
 python scripts\pretrain.py --config configs\pretrain\pretrain_us_200.yaml --preflight
-python scripts\run_downstream.py --preflight
+python scripts\run_downstream.py --config configs\downstream\forecast_id.yaml --preflight
+python scripts\run_downstream.py --config configs\downstream\forecast_us_100.yaml --preflight
+python scripts\run_downstream.py --config configs\downstream\forecast_us_200.yaml --preflight
 python scripts\pretrain.py --config configs\pretrain\pretrain_id_100.yaml --smoke
-python scripts\run_downstream.py --smoke
+python scripts\run_downstream.py --config configs\downstream\forecast_id.yaml --smoke
+python scripts\run_downstream.py --config configs\downstream\forecast_us_100.yaml --smoke
+python scripts\run_downstream.py --config configs\downstream\forecast_us_200.yaml --smoke
 ```
 
 Setelah preflight lulus dan GPU mendukung bfloat16, jalankan pretraining penuh.
@@ -108,24 +113,32 @@ python scripts\pretrain.py --config configs\pretrain\pretrain_us_200.yaml
 ```
 
 Pretraining menghasilkan snapshot `epoch_200.pt` di direktori checkpoint
-masing-masing konfigurasi. Setelah ketiga snapshot tersedia, jalankan seluruh
-matriks downstream (context 21 dan 1 hari, tiga backbone, tiga metode supervised,
-dan semua label fraction yang dikonfigurasi, ditambah zero-return baseline):
+masing-masing konfigurasi. Setelah ketiga snapshot tersedia, jalankan matriks
+downstream untuk setiap universe (dua context length, tiga backbone, tiga
+metode supervised, semua label fraction yang dikonfigurasi, ditambah
+zero-return baseline):
 
 ```powershell
-python scripts\run_downstream.py --run --device cuda --backbone all --method all
+python scripts\run_downstream.py --config configs\downstream\forecast_id.yaml --run --device cuda --backbone all --method all
+python scripts\run_downstream.py --config configs\downstream\forecast_us_100.yaml --run --device cuda --backbone all --method all
+python scripts\run_downstream.py --config configs\downstream\forecast_us_200.yaml --run --device cuda --backbone all --method all
 ```
 
-Matriks penuh terdiri dari banyak run. Untuk menjalankan satu eksperimen dahulu,
-tentukan context, backbone, method, dan label fraction, misalnya:
+Matriks penuh berisi 74 run per universe (222 untuk ketiganya). Untuk
+menjalankan satu eksperimen dahulu, tentukan konfigurasi universe, context,
+backbone, method, dan label fraction, misalnya:
 
 ```powershell
-python scripts\run_downstream.py --run --context 21 --backbone jepa_id_100 --method frozen_backbone_probe --label-fraction 1.0 --device cuda
+python scripts\run_downstream.py --config configs\downstream\forecast_id.yaml --run --context 21 --backbone jepa_id_100 --method frozen_backbone_probe --label-fraction 1.0 --device cuda
 ```
 
-Hasil downstream disimpan di `artifacts/results/downstream/`. Output tersebut
-bersifat lokal dan diabaikan Git; setiap run menyimpan metrik, prediksi,
-konfigurasi efektif, dan riwayat training.
+Hasil downstream disimpan terpisah di
+`artifacts/results/downstream/{id_100,us_100,us_200}/`. Setiap run menyimpan
+MAE/RMSE cumulative log-return dan harga dalam mata uang pasar, baik agregat
+semua horizon maupun per horizon, prediksi, konfigurasi efektif, dan riwayat
+training. `total_metrics.csv` dan `price_total_metrics.csv` berisi tabel total;
+`metrics.csv` dan `price_metrics.csv` berisi hasil per horizon. Output bersifat
+lokal dan diabaikan Git.
 
 ## Rencana kerja end-to-end
 
@@ -251,8 +264,9 @@ Hasil seleksi saat ini:
   US-100 `[2995, 100, 28]`, US-200 `[2995, 200, 28]`, dan ID-100
   `[2930, 100, 28]`. Ketiganya mencakup tanggal model 2015-01-02–2026-11-30;
   history mulai 2014-06-02 hanya dipakai untuk warm-up fitur.
-- Loader downstream CPU sudah diuji untuk context length 1 dan 21 pada train,
-  validation, dan test; target H1-H100 tetap dimask dan dibatasi per split.
+- Loader downstream CPU sudah diuji untuk ID-100, US-100, dan US-200 dengan
+  context length 1 dan 21 pada train, validation, dan test; target H1-H100
+  tetap dimask dan dibatasi per split.
 - Setelah dataset baru tervalidasi, Zarr dan ranking lama yang belum memakai
   filter IPO dihapus. Data raw dan audit IPO tetap dipertahankan.
 
@@ -271,10 +285,13 @@ dataset.
 
 ### Tahap 6 — Downstream dataset dan model
 
-- Bentuk sliding window untuk kedua context length: 21 dan 1 hari.
+- Bentuk sliding window untuk ID-100, US-100, dan US-200 dengan context length
+  21 dan 1 hari.
 - Hitung target `log(Close[t+h] / Close[t])`, `h=1..100`, dari OHLC Yahoo yang
   split-adjusted dan tidak disesuaikan terhadap dividen. Jangan gunakan
   `Adj Close`.
+- Rekonstruksi harga forecast dengan `Close[t] × exp(predicted_log_return)` dan
+  evaluasi dalam mata uang native dataset: IDR untuk ID, USD untuk US.
 - Mask target yang tidak tersedia atau keluar dari split.
 - Loader sliding-window membatasi konteks dan seluruh target H1–H100 pada split
   yang sama.
@@ -294,15 +311,20 @@ dataset.
   Checkpoint JEPA downstream-nya adalah snapshot epoch 200; checkpoint
   downstream terbaik dan early stopping dipilih hanya dari validation loss.
   Label fractions memakai subset forecast origins yang tetap/deterministik.
-- Evaluasi menyimpan MAE/RMSE tiap horizon, ringkasan H1/H21/H63/H100,
-  prediksi test, dan kelompok volatilitas tertil yang dibentuk dari train saja.
-  Zero-return baseline tidak dilatih.
+- Evaluasi menyimpan MAE/RMSE cumulative log-return dan harga, baik agregat
+  semua horizon maupun per horizon, ringkasan H1/H21/H63/H100, prediksi test,
+  dan kelompok volatilitas tertil yang dibentuk dari train saja. Zero-return
+  baseline tidak dilatih.
 
 Jalankan validasi dan smoke test CPU:
 
 ```powershell
-python scripts\run_downstream.py --preflight
-python scripts\run_downstream.py --smoke
+python scripts\run_downstream.py --config configs\downstream\forecast_id.yaml --preflight
+python scripts\run_downstream.py --config configs\downstream\forecast_us_100.yaml --preflight
+python scripts\run_downstream.py --config configs\downstream\forecast_us_200.yaml --preflight
+python scripts\run_downstream.py --config configs\downstream\forecast_id.yaml --smoke
+python scripts\run_downstream.py --config configs\downstream\forecast_us_100.yaml --smoke
+python scripts\run_downstream.py --config configs\downstream\forecast_us_200.yaml --smoke
 ```
 
 Smoke test memakai dua sampel dan random initialization; ini memvalidasi
@@ -310,7 +332,7 @@ integrasi, bukan kualitas prediksi. Eksperimen penuh harus dinyatakan eksplisit
 dengan `--run`, misalnya:
 
 ```powershell
-python scripts\run_downstream.py --run --context 21 --backbone jepa_id_100 --method frozen_backbone_probe --label-fraction 1.0 --device cuda
+python scripts\run_downstream.py --config configs\downstream\forecast_id.yaml --run --context 21 --backbone jepa_id_100 --method frozen_backbone_probe --label-fraction 1.0 --device cuda
 ```
 
 Eksperimen frozen/full fine-tuning membutuhkan checkpoint pretraining yang
@@ -368,8 +390,12 @@ perangkat/environment GPU yang sesuai.
   test sekali untuk evaluasi akhir. Checkpoint JEPA pretraining tetap snapshot
   epoch 200; validation tidak dipakai memilih checkpoint pretraining.
 - Hitung MAE dan RMSE untuk H1–H100; laporkan H1, H21, H63, dan H100.
-- Bandingkan context length, checkpoint pretraining, baseline, proporsi label,
-  dan kelompok volatilitas.
+- Laporkan juga MAE/RMSE agregat yang mempool seluruh origin, aset, dan horizon
+  valid untuk tabel hasil total.
+- Laporkan metrik terpisah untuk cumulative log-return dan harga (IDR untuk
+  saham Indonesia, USD untuk saham AS).
+- Bandingkan pasar/universe, context length, checkpoint pretraining, baseline,
+  proporsi label, dan kelompok volatilitas.
 - Simpan tabel, grafik, konfigurasi, dan ringkasan hasil di `artifacts/results/`.
 
 **Kriteria selesai:** hasil dapat direproduksi dari konfigurasi, log, dan
@@ -416,12 +442,11 @@ metadata; tidak ada keputusan model yang menggunakan test set.
 - [x] Adapter Zarr, masking terstruktur, runner preflight, dan konfigurasi
   pretraining ID-100/US-100/US-200 sudah terhubung. Preflight dan CPU smoke
   test lulus untuk ketiganya; training penuh GPU belum dijalankan.
-- [x] Model downstream sesuai rancangan (CLS + fitur hari terakhir + ticker
-  embedding dan shared MLP), frozen probe, full fine-tuning, random
-  initialization, zero baseline, WSD, early stopping validation, label
-  fractions, metrik H1-H100, kelompok volatilitas, dan runner sudah
-  diimplementasikan. Tes, preflight, dan smoke CPU lulus; hasil penelitian
-  penuh belum tersedia.
+- [x] Model downstream mendukung ID-100, US-100, dan US-200; frozen probe, full
+  fine-tuning, random initialization, zero baseline, WSD, early stopping
+  validation, label fractions, metrik return dan harga H1-H100, serta kelompok
+  volatilitas sudah diimplementasikan. Tes, preflight, dan smoke CPU lulus;
+  hasil penelitian penuh belum tersedia.
 - [ ] Uji environment/training GPU ditunda sampai perangkat tersedia.
 
 Prioritas berikutnya adalah menyelesaikan keputusan metodologi mask, menjalankan

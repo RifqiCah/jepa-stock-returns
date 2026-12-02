@@ -22,7 +22,9 @@ sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
 from jepa_skripsi.downstream.evaluation import (
     calculate_metrics,
+    calculate_total_metrics,
     collect_predictions,
+    reconstruct_price_forecasts,
     save_predictions,
     training_volatility_groups,
 )
@@ -76,8 +78,16 @@ def _load_config(path: str | Path) -> tuple[dict[str, Any], Path]:
     missing = [key for key in required if key not in config]
     if missing:
         raise ValueError(f"Missing downstream configuration sections: {missing}")
-    if config["data"]["market"] != "id":
-        raise ValueError("This runner currently supports the Indonesia downstream universe.")
+    market = config["data"].get("market")
+    if market not in {"id", "us"}:
+        raise ValueError("Downstream market must be 'id' or 'us'.")
+    expected_currency = {"id": "IDR", "us": "USD"}[market]
+    if config["data"].get("price_currency") != expected_currency:
+        raise ValueError(
+            f"Price currency for market {market!r} must be {expected_currency}."
+        )
+    if config["data"].get("target") != "cumulative_log_return":
+        raise ValueError("Downstream target must be cumulative_log_return.")
     if config["training_data"]["keep_targets_within_split"] is not True:
         raise ValueError("Targets must remain entirely within their temporal split.")
     if config["training_data"]["fit_normalization_on"] != "train":
@@ -196,7 +206,8 @@ def _preflight(
             + " forecast origins."
         )
     print(
-        f"Downstream preflight passed: {feature_shape[1]} assets, "
+        f"Downstream preflight passed for {config['data']['market'].upper()}: "
+        f"{feature_shape[1]} assets, "
         f"{feature_shape[2]} features, H1-H{max(config['data']['prediction_horizons'])}."
     )
 
@@ -260,14 +271,19 @@ def _run_one(
     test_dataset = dataset_cache[(context, "test")]
 
     fraction_name = "na" if label_fraction is None else f"{label_fraction:g}"
+    universe_name = Path(config["data"]["zarr_path"]).parent.name
     run_name = (
-        f"context_{context}_{backbone_name}_{method}_labels_{fraction_name}"
+        f"{universe_name}_context_{context}_{backbone_name}_"
+        f"{method}_labels_{fraction_name}"
     )
     output_root = _resolve_path(config["output"]["directory"])
     run_dir = output_root / run_name
     run_dir.mkdir(parents=True, exist_ok=True)
 
     result_metadata = {
+        "market": config["data"]["market"],
+        "universe": universe_name,
+        "price_currency": config["data"]["price_currency"],
         "context_length": context,
         "backbone": backbone_name,
         "method": method,
@@ -397,21 +413,65 @@ def _run_one(
     ]
     summary = metrics[metrics["horizon"].isin(report_horizons)]
     summary.to_csv(run_dir / "summary_horizons.csv", index=False)
+    price_forecasts = reconstruct_price_forecasts(predictions)
+    price_metric_rows = calculate_metrics(
+        price_forecasts["targets"],
+        price_forecasts["predictions"],
+        price_forecasts["target_mask"],
+        volatility_groups=(
+            volatility_groups
+            if config["evaluation"].get("group_by_volatility", False)
+            else None
+        ),
+    )
+    price_metrics = pd.DataFrame(price_metric_rows)
+    price_metrics.insert(0, "price_currency", config["data"]["price_currency"])
+    price_metrics.insert(0, "run", run_name)
+    price_metrics.to_csv(run_dir / "price_metrics.csv", index=False)
+    price_summary = price_metrics[
+        price_metrics["horizon"].isin(report_horizons)
+    ]
+    price_summary.to_csv(run_dir / "price_summary_horizons.csv", index=False)
+    total_metrics = calculate_total_metrics(
+        predictions["targets"],
+        predictions["predictions"],
+        predictions["target_mask"],
+    )
+    pd.DataFrame([{"run": run_name, **total_metrics}]).to_csv(
+        run_dir / "total_metrics.csv", index=False
+    )
+    total_price_metrics = calculate_total_metrics(
+        price_forecasts["targets"],
+        price_forecasts["predictions"],
+        price_forecasts["target_mask"],
+    )
+    pd.DataFrame(
+        [
+            {
+                "run": run_name,
+                "price_currency": config["data"]["price_currency"],
+                **total_price_metrics,
+            }
+        ]
+    ).to_csv(run_dir / "price_total_metrics.csv", index=False)
     if config["evaluation"].get("save_predictions", True):
-        save_predictions(run_dir / "predictions.npz", predictions, tickers)
+        save_predictions(
+            run_dir / "predictions.npz",
+            predictions,
+            tickers,
+            price_forecasts=price_forecasts,
+            price_currency=config["data"]["price_currency"],
+        )
     (run_dir / "experiment_config.yaml").write_text(
         yaml.safe_dump(config, sort_keys=False), encoding="utf-8"
     )
     (run_dir / "metadata.json").write_text(
         json.dumps(result_metadata, indent=2), encoding="utf-8"
     )
-    overall = metrics[metrics["group"] == "all"]
-    measurable = overall[overall["n_valid"] > 0]
-    aggregate_mae = float(
-        np.average(measurable["mae"], weights=measurable["n_valid"])
-    )
     print(
-        f"{run_name}: overall masked MAE={aggregate_mae:.6f}; "
+        f"{run_name}: overall return MAE={total_metrics['mae']:.6f}; "
+        f"price MAE={total_price_metrics['mae']:.6f} "
+        f"{config['data']['price_currency']}; "
         f"results={run_dir}"
     )
 
@@ -464,7 +524,12 @@ def main() -> int:
 
     if args.smoke:
         contexts = [args.context or 1]
-        selected_backbones = ["jepa_id_100"]
+        smoke_backbone = (
+            "jepa_id_100"
+            if config["data"]["market"] == "id"
+            else "jepa_us_100"
+        )
+        selected_backbones = [smoke_backbone]
         selected_methods = ["random_initialization"]
         fractions = [1.0]
         device = torch.device("cpu")

@@ -121,6 +121,8 @@ class ForecastWindowDataset:
             "asset_mask": asset_mask,
             "targets": targets,
             "target_mask": target_mask,
+            "base_close": base,
+            "future_close": future.T,
             "origin_date": self.dates[origin].strftime("%Y-%m-%d"),
         }
 
