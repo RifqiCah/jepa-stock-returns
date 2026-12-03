@@ -203,6 +203,7 @@ def train_forecaster(
     checkpoint_path = Path(checkpoint_path)
     checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
     best_loss = float("inf")
+    best_epoch = 0
     epochs_without_improvement = 0
     history: list[dict[str, float]] = []
 
@@ -238,6 +239,7 @@ def train_forecaster(
 
         if validation_loss < best_loss - min_delta:
             best_loss = validation_loss
+            best_epoch = epoch + 1
             epochs_without_improvement = 0
             torch.save(
                 {
@@ -250,8 +252,22 @@ def train_forecaster(
             )
         else:
             epochs_without_improvement += 1
-            if epochs_without_improvement >= patience:
-                break
+
+        print(
+            f"Epoch {epoch + 1}/{epochs} | "
+            f"train masked MSE={train_loss:.6f} | "
+            f"validation masked MSE={validation_loss:.6f} | "
+            f"best validation MSE={best_loss:.6f} (epoch {best_epoch}) | "
+            f"patience={epochs_without_improvement}/{patience}",
+            flush=True,
+        )
+        if epochs_without_improvement >= patience:
+            print(
+                f"Early stopping at epoch {epoch + 1}; "
+                f"best checkpoint is from epoch {best_epoch}.",
+                flush=True,
+            )
+            break
 
     if not checkpoint_path.is_file():
         raise RuntimeError("Training ended without saving a best checkpoint.")

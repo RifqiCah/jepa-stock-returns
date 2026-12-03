@@ -250,6 +250,46 @@ def _load_tickers(dataset_dir: Path) -> list[str]:
     return tickers
 
 
+def _print_return_evaluation(
+    run_name: str,
+    split_metric_rows: list[dict[str, Any]],
+    split_total_metric_rows: list[dict[str, Any]],
+    report_horizons: list[int],
+) -> None:
+    print(
+        f"\n{run_name}: cumulative log-return evaluation "
+        "(metrics are MAE/RMSE)",
+        flush=True,
+    )
+    totals = pd.DataFrame(split_total_metric_rows)
+    print(
+        totals[["split", "origin_count", "n_valid", "mae", "rmse"]].to_string(
+            index=False, float_format=lambda value: f"{value:.6f}"
+        ),
+        flush=True,
+    )
+
+    metrics = pd.DataFrame(split_metric_rows)
+    split_order = {"train": 0, "validation": 1, "test": 2}
+    selected = metrics[
+        (metrics["group"] == "all")
+        & metrics["horizon"].isin(report_horizons)
+    ].assign(
+        _split_order=lambda frame: frame["split"].map(split_order)
+    ).sort_values(["_split_order", "horizon"])
+    selected = selected.drop(columns="_split_order")
+    print(
+        f"\nSelected horizon matrix: {report_horizons}",
+        flush=True,
+    )
+    print(
+        selected[["split", "horizon", "n_valid", "mae", "rmse"]].to_string(
+            index=False, float_format=lambda value: f"{value:.6f}"
+        ),
+        flush=True,
+    )
+
+
 def _run_one(
     *,
     config: dict[str, Any],
@@ -426,6 +466,7 @@ def _run_one(
     }
 
     for split, loader in evaluation_loaders.items():
+        print(f"Evaluating {split} split...", flush=True)
         predictions = collect_predictions(model, loader, device)
         price_forecasts = reconstruct_price_forecasts(predictions)
         origin_count = int(predictions["predictions"].shape[0])
@@ -489,6 +530,12 @@ def _run_one(
                 **total_price_metrics,
             }
         )
+        print(
+            f"{split.capitalize()} evaluation complete: "
+            f"return MAE={total_metrics['mae']:.6f}, "
+            f"RMSE={total_metrics['rmse']:.6f}",
+            flush=True,
+        )
 
         if split == "test":
             test_predictions = predictions
@@ -527,6 +574,12 @@ def _run_one(
     report_horizons = [
         int(horizon) for horizon in config["evaluation"]["report_horizons"]
     ]
+    _print_return_evaluation(
+        run_name,
+        split_metric_rows,
+        split_total_metric_rows,
+        report_horizons,
+    )
     summary = metrics[metrics["horizon"].isin(report_horizons)]
     summary.to_csv(run_dir / "summary_horizons.csv", index=False)
     price_metrics = pd.DataFrame(test_price_metric_rows)
@@ -564,7 +617,7 @@ def _run_one(
         json.dumps(result_metadata, indent=2), encoding="utf-8"
     )
     print(
-        f"{run_name}: overall return MAE={test_total_metrics['mae']:.6f}; "
+        f"{run_name}: completed; test return MAE={test_total_metrics['mae']:.6f}; "
         f"price MAE={test_total_price_metrics['mae']:.6f} "
         f"{config['data']['price_currency']}; "
         f"results={run_dir}"

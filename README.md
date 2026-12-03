@@ -144,8 +144,11 @@ semua split; `split_metrics.csv` dan `split_price_metrics.csv` berisi hasil per
 horizon dan split. File lama `total_metrics.csv`, `price_total_metrics.csv`,
 `metrics.csv`, dan `price_metrics.csv` tetap berisi hasil test. Prediksi mentah
 hanya disimpan untuk test di `predictions.npz`; `history.csv` mencatat loss
-train/validation per epoch. Run metadata dan konfigurasi efektif juga
-disimpan. Output bersifat lokal dan diabaikan Git.
+train/validation per epoch. Training juga mencetak MSE train/validation sesudah
+setiap epoch; setelah itu terminal menampilkan metrik cumulative log-return
+untuk split train, validation, dan test, termasuk matriks horizon pilihan.
+Run metadata dan konfigurasi efektif juga disimpan. Output bersifat lokal dan
+diabaikan Git.
 
 ## Rencana kerja end-to-end
 

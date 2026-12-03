@@ -174,7 +174,7 @@ def test_invalid_asset_history_cannot_affect_its_forecast() -> None:
     assert torch.allclose(original_prediction, changed_prediction)
 
 
-def test_frozen_probe_trains_head_and_saves_best_checkpoint(tmp_path) -> None:
+def test_frozen_probe_trains_head_and_saves_best_checkpoint(tmp_path, capsys) -> None:
     backbone = TinyBackbone()
     initial_backbone = backbone.projection.weight.detach().clone()
     model = MarketForecaster(
@@ -224,6 +224,10 @@ def test_frozen_probe_trains_head_and_saves_best_checkpoint(tmp_path) -> None:
         best_history_row["validation_masked_mse"]
     )
     assert torch.equal(backbone.projection.weight, initial_backbone)
+    output = capsys.readouterr().out
+    assert "Epoch 1/2" in output
+    assert "train masked MSE=" in output
+    assert "validation masked MSE=" in output
 
 
 def test_downstream_head_uses_configured_cls_feature_and_ticker_widths() -> None:
@@ -309,7 +313,7 @@ def test_total_metrics_pool_valid_targets_across_horizons() -> None:
 
 
 def test_downstream_saves_metrics_for_each_split_but_only_test_predictions(
-    tmp_path, monkeypatch: pytest.MonkeyPatch
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
     monkeypatch.setattr(run_downstream, "PROJECT_ROOT", tmp_path)
     dataset_cache = {
@@ -348,6 +352,7 @@ def test_downstream_saves_metrics_for_each_split_but_only_test_predictions(
         volatility_groups=np.asarray(["low_vol"]),
         tickers=["AAA"],
     )
+    output = capsys.readouterr().out
 
     run_dir = next((tmp_path / "results").iterdir())
     split_metrics = pd.read_csv(run_dir / "split_metrics.csv")
@@ -360,6 +365,10 @@ def test_downstream_saves_metrics_for_each_split_but_only_test_predictions(
         "test": 1,
     }
     assert set(pd.read_csv(run_dir / "metrics.csv")["horizon"]) == {1, 2}
+    assert "Evaluating train split..." in output
+    assert "Evaluating validation split..." in output
+    assert "Evaluating test split..." in output
+    assert "Selected horizon matrix" in output
     with np.load(run_dir / "predictions.npz") as predictions:
         assert predictions["origin_dates"].tolist() == ["test-date"]
 

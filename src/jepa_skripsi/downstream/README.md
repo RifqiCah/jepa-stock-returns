@@ -11,4 +11,6 @@ close prices at H1-H100. Price metrics use the dataset's native currency (IDR
 for Indonesia, USD for the US). Each run includes total metrics pooled across
 valid origins, assets, and horizons, per-horizon metrics, selected horizon
 summaries, training-derived volatility groups, and saved test predictions. See
-the root README for setup and commands.
+the root README for setup and commands. The runner prints train/validation
+masked MSE after every epoch, then evaluates the selected best checkpoint on
+train, validation, and test and prints a selected-horizon return-metrics matrix.
