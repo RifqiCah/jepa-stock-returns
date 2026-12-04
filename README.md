@@ -284,7 +284,8 @@ Catatan sumber: refresh live direktori Nasdaq Trader gagal karena koneksi
 terputus. Daftar AS yang dipakai adalah snapshot kandidat yang sebelumnya
 berhasil diambil, dengan filter common-stock yang sudah diperbaiki. Segarkan
 daftar dengan `build_candidate_tickers.py --market us` sebelum pembaruan
-universe berikutnya. Training GPU belum dijalankan.
+universe berikutnya. Pretraining GPU untuk ketiga universe telah selesai;
+hasil downstream awal tersedia di laporan hasil.
 
 Daftar kandidat mencerminkan perusahaan yang aktif saat daftar diambil; emiten
 yang sudah delisting dan tidak ada lagi di daftar aktif tidak termasuk. Karena
@@ -345,18 +346,20 @@ dengan `--run`, misalnya:
 python scripts\run_downstream.py --config configs\downstream\forecast_id.yaml --run --context 21 --backbone jepa_id_100 --method frozen_backbone_probe --label-fraction 1.0 --device cuda
 ```
 
-Eksperimen frozen/full fine-tuning membutuhkan checkpoint pretraining yang
-sudah tersedia. Sampai checkpoint GPU dibuat, random initialization dan
-zero-return baseline dapat dijalankan sendiri. Label fraction mengatur jumlah
-forecast origins train yang dipakai, bukan jumlah sel target valid; jumlah
-origin aktual dicatat di metadata hasil.
+Eksperimen frozen/full fine-tuning membutuhkan checkpoint pretraining
+`epoch_200.pt`; ketiga checkpoint ID-100, US-100, dan US-200 telah tersedia.
+Random initialization tidak memuat bobot pretrained, sedangkan Zero-Return
+tidak melatih model. Label fraction mengatur jumlah forecast origins train yang
+dipakai, bukan jumlah sel target valid; jumlah origin aktual dicatat di
+metadata hasil.
 
 **Kriteria selesai:** tes CPU untuk bentuk input/target, masking split, forward
 model, loss, pemuatan checkpoint, konfigurasi optimizer/WSD, preflight data
-aktual, dan downstream CPU-smoke test lulus. Evaluasi ilmiah penuh belum
-dijalankan.
+aktual, dan downstream CPU-smoke test lulus. Eksperimen GPU awal dengan
+context 21 dan label fraction 1.0 untuk target US-100 dan ID-100 telah selesai;
+matriks lain masih perlu dijalankan.
 
-### Tahap 7 — Pretraining dan training penuh (ditunda sampai GPU tersedia)
+### Tahap 7 — Pretraining dan training downstream
 
 - Runner `scripts/pretrain.py` menghubungkan ketiga konfigurasi dengan trainer
   upstream dan adapter Zarr/masking milik proyek.
@@ -371,9 +374,7 @@ dijalankan.
   snapshot final `epoch_200.pt` dan memilih checkpoint downstream berdasarkan
   validation loss.
 - Ketiga konfigurasi menetapkan bobot tiga pola structured mask sama rata
-  (`[1, 1, 1]`). Dokumen rancangan tidak menentukan proporsi sampling, jadi
-  bobot ini adalah keputusan eksperimen yang harus dikonfirmasi sebelum
-  training penuh.
+  (`[1, 1, 1]`).
 - Jalankan preflight CPU untuk memvalidasi konfigurasi, manifest, split train,
   fitur, dan sampel Zarr tanpa memuat PyTorch:
 
@@ -386,13 +387,15 @@ dijalankan.
 - `--smoke` membatasi training menjadi satu epoch dan dua sampel di CPU dengan
   checkpoint sementara. Training penuh ditolak oleh runner jika CUDA tidak
   tersedia; gunakan `--config ...` tanpa flag mode saat GPU siap.
-- Jalankan eksperimen downstream untuk checkpoint yang telah ditetapkan.
+- Training pretraining ID-100, US-100, dan US-200 telah selesai sampai epoch
+  200. Snapshot final digunakan oleh downstream.
 
 **Catatan:** preflight dan satu-epoch CPU smoke test untuk ketiga konfigurasi
 telah lulus, bersama tes adapter. Smoke test hanya memverifikasi jalur integrasi
 dengan dua sampel; hasil loss/collapse pada batch sekecil ini bukan evaluasi
-kualitas model. Training penuh di GPU belum dijalankan dan tetap menunggu
-perangkat/environment GPU yang sesuai.
+kualitas model. Hasil downstream awal yang selesai dicatat di
+[laporan hasil downstream](reports/downstream/README.md). Grafik H1-H100 dan
+eksperimen tambahan belum disertakan.
 
 ### Tahap 8 — Evaluasi dan hasil penelitian
 
@@ -407,6 +410,8 @@ perangkat/environment GPU yang sesuai.
 - Bandingkan pasar/universe, context length, checkpoint pretraining, baseline,
   proporsi label, dan kelompok volatilitas.
 - Simpan tabel, grafik, konfigurasi, dan ringkasan hasil di `artifacts/results/`.
+- Snapshot tabel hasil eksperimen awal context 21 tersedia di
+  [laporan hasil downstream](reports/downstream/README.md).
 
 **Kriteria selesai:** hasil dapat direproduksi dari konfigurasi, log, dan
 metadata; tidak ada keputusan model yang menggunakan test set.
@@ -451,14 +456,16 @@ metadata; tidak ada keputusan model yang menggunakan test set.
   `data/raw_adv/{us,id}/download_status.csv`.
 - [x] Adapter Zarr, masking terstruktur, runner preflight, dan konfigurasi
   pretraining ID-100/US-100/US-200 sudah terhubung. Preflight dan CPU smoke
-  test lulus untuk ketiganya; training penuh GPU belum dijalankan.
+  test lulus untuk ketiganya; pretraining GPU sampai epoch 200 telah selesai.
 - [x] Model downstream mendukung ID-100, US-100, dan US-200; frozen probe, full
   fine-tuning, random initialization, zero baseline, WSD, early stopping
   validation, label fractions, metrik return dan harga H1-H100, serta kelompok
-  volatilitas sudah diimplementasikan. Tes, preflight, dan smoke CPU lulus;
-  hasil penelitian penuh belum tersedia.
-- [ ] Uji environment/training GPU ditunda sampai perangkat tersedia.
+  volatilitas sudah diimplementasikan. Tes, preflight, dan smoke CPU lulus.
+- [x] Eksperimen downstream awal context 21, label fraction 1.0 untuk target
+  US-100 dan ID-100 (termasuk backbone ID-100, US-100, dan US-200 pada target
+  ID-100) telah dievaluasi; ringkasan tersedia di laporan hasil.
+- [ ] Jalankan context 1, label fraction tambahan, transfer US-200 ke target
+  US-100, dan grafik H1-H100.
 
-Prioritas berikutnya adalah menyelesaikan keputusan metodologi mask, menjalankan
-pretraining penuh saat GPU tersedia, lalu menjalankan matriks downstream dan
-melaporkan hasil evaluasi test tanpa tuning berdasarkan test.
+Prioritas berikutnya adalah melanjutkan matriks downstream yang belum selesai
+dan menyajikan analisis hasil test tanpa tuning berdasarkan test.
