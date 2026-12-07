@@ -1,11 +1,141 @@
 # Ringkasan Hasil Downstream
 
 Ringkasan ini mencakup eksperimen downstream yang telah selesai sampai
-**4 Desember 2026**. Seluruh eksperimen memakai context length 21 hari, seed
-42, checkpoint pretraining epoch 200, dan checkpoint downstream yang dipilih
-berdasarkan validation masked MSE. Tabel utama mencatat label fraction 1.0;
-bagian eksperimen label fraction mencatat tambahan fraction 0.5, 0.25, dan 0.1.
-Angka yang dilaporkan adalah hasil test.
+**7 Desember 2026**. Eksperimen memakai context length 1 atau 21 hari, seed 42,
+checkpoint pretraining epoch 200, dan checkpoint downstream yang dipilih
+berdasarkan validation masked MSE. Tabel utama dan eksperimen label fraction
+mencatat context length 21; bagian context length 1 mencatat run tambahan
+dengan label fraction 1.0 dan perbandingan test pada origin yang sama. Angka
+yang dilaporkan adalah hasil test.
+
+## Konfigurasi eksperimen — ringkasan siap-slide
+
+### Slide 1 — Pretraining JEPA
+
+| Komponen | Konfigurasi |
+|---|---|
+| Dataset pretraining | ID-100 (100 saham Indonesia), US-100 (100 saham AS), US-200 (200 saham AS) |
+| Input | 28 fitur finansial per saham; clip length 21 bar harian; maksimal 100/200 aset sesuai universe |
+| Model bersama | Tokenizer 28→128, 24 tokens; encoder 6 layer, dimensi 128, 4 attention heads; predictor dimensi 64, 6 layer |
+| Objective & masking | JEPA; minimum visible 0.3, causal ratio 0.3; stride curriculum: 30 epoch stride 1 → 50 epoch {1,3,7} → 120 epoch {1,3,7,21} |
+| Training | AdamW + WSD; 200 epoch; batch 32; 8.192 sampel/epoch; LR 5e-4 (start 1e-6, final 1e-5); warmup/anneal 10/20 epoch; weight decay 0.04; grad clip 1.0; EMA 0.996→0.9999; bfloat16; seed 42 |
+| Data split | Train 2015-01-02–2022-09-29; validation 2022-09-30–2024-03-26; test 2024-03-27–2026-11-30 |
+
+Ketiga run pretraining memakai arsitektur, panjang clip, jadwal stride, dan
+setelan training yang sama. Variasi utamanya adalah **pasar/universe dan
+jumlah aset**. Checkpoint epoch 200 dari ketiganya dipakai sebagai sumber
+backbone downstream. Rincian konfigurasi: [ID-100](../../configs/pretrain/pretrain_id_100.yaml),
+[US-100](../../configs/pretrain/pretrain_us_100.yaml), dan
+[US-200](../../configs/pretrain/pretrain_us_200.yaml).
+
+### Slide 2 — Downstream forecasting
+
+| Komponen | Konfigurasi/variasi yang diuji |
+|---|---|
+| Target downstream | ID-100 (100 saham, IDR) dan US-100 (100 saham, USD) |
+| Input & target | 28 fitur; context 1 atau 21 bar harian; target cumulative log-return untuk horizon 1–100 |
+| Backbone pretrained | JEPA-ID-100, JEPA-US-100, JEPA-US-200 |
+| Metode | Frozen-backbone probe (LP), full fine-tuning (FT), random initialization, Zero-Return |
+| Label fraction | Context 1: hanya 1.0. Context 21: sweep 1.0/0.5/0.25/0.1 pada train; validation/test tidak difraksikan |
+| Training downstream | Masked MSE; AdamW; maksimal 200 epoch; batch 32; LR backbone 1e-5, ticker/head 5e-4; weight decay 0.01; WSD warmup/decay 10/20 epoch; patience 10; seed 42 |
+| Evaluasi | Return dan harga: MAE/RMSE; semua horizon H1–H100, dengan ringkasan H1, H21, H63, H100 |
+
+Pada fraction 1.0, setiap target menguji enam kombinasi backbone pretrained ×
+LP/FT, ditambah Random Initialization dan Zero-Return. Sweep fraction tambahan
+hanya dilakukan pada context 21: 21 run untuk ID-100 mencakup tiga backbone
+pretrained × LP/FT serta Random Initialization; 15 run untuk US-100 mencakup
+backbone US-100/US-200 × LP/FT serta Random Initialization. Transfer
+ID-100→US-100 hanya diuji pada fraction 1.0. Jadi bukan hanya context length
+yang berbeda: **target/pasar, sumber backbone, metode adaptasi, dan cakupan
+label fraction** juga bervariasi di keseluruhan matriks eksperimen.
+
+Untuk perbandingan khusus context 1 vs 21, pasangan run menggunakan target,
+backbone, metode, dan fraction 1.0 yang sama. Namun jumlah forecast origin
+berbeda karena context 21 memerlukan riwayat input lebih panjang: test memiliki
+552 vs 572 origin pada US-100 dan 516 vs 536 pada ID-100 (context 21 vs 1).
+Karena itu bagian perbandingan di bawah menghitung ulang skor pada tanggal test
+yang sama. Train/validation origin tetap berbeda. Rincian target:
+[ID-100](../../configs/downstream/forecast_id.yaml),
+[US-100](../../configs/downstream/forecast_us_100.yaml), dan
+[US-200 config](../../configs/downstream/forecast_us_200.yaml); target US-200
+memiliki konfigurasi, tetapi tidak termasuk hasil downstream yang dirangkum
+di laporan ini.
+
+## Narasi dan pengelompokan eksperimen untuk presentasi
+
+### Tujuan penelitian
+
+Penelitian inti menguji apakah representasi JEPA hasil pretraining membantu
+forecasting saham Indonesia, dan bagaimana hasilnya dipengaruhi asal pasar
+pretraining, jumlah saham pretraining, metode adaptasi, serta jumlah label
+downstream. Untuk menjaga interpretasi, perbandingan inti memakai **target
+downstream ID-100**, context 21, split data yang sama, dan fraction 1.0 sebagai
+acuan penuh; faktor yang dibandingkan dijelaskan satu per satu di bawah.
+
+### Eksperimen inti — sesuai Analisis Perbandingan Hasil
+
+| Kelompok | Perbandingan dan kontrol | Pertanyaan yang dijawab |
+|---|---|---|
+| A. Asal data pretraining | JEPA-ID-100 vs JEPA-US-100 pada target ID-100; masing-masing LP dan FT | Apakah pretraining dari saham AS memberi representasi yang lebih berguna daripada pretraining dari saham Indonesia? |
+| B. Jumlah saham pretraining | JEPA-US-100 vs JEPA-US-200 pada target ID-100; masing-masing LP dan FT | Apakah memperbesar universe pretraining AS dari 100 ke 200 saham membantu? |
+| C. Metode adaptasi | LP vs FT untuk setiap pretrained backbone pada target ID-100 | Apakah memperbarui backbone saat downstream lebih bermanfaat daripada membekukannya? |
+| D. Baseline | JEPA, Random Initialization, dan Zero-Return pada target ID-100 | Apakah hasil memerlukan representasi pretrained, atau dapat dijelaskan oleh model tanpa pretraining/baseline sederhana? |
+| E. Ketersediaan label | Fraction train 1.0 vs 0.5, 0.25, dan 0.1; context 21, target ID-100 | Seberapa sensitif hasil terhadap pengurangan data berlabel downstream? |
+
+Eksperimen inti pada fraction 1.0 terdiri dari **enam kombinasi pretrained
+backbone × LP/FT**, ditambah Random Initialization dan Zero-Return. Untuk
+kelompok E, fraction 0.5/0.25/0.1 hanya mengurangi origin train; validation
+dan test tetap penuh. Sweep Indonesia menambahkan 21 run: tiga backbone
+pretrained × dua metode adaptasi pada tiga fraction tambahan, serta Random
+Initialization pada ketiga fraction.
+
+### Narasi hasil inti
+
+- **A — Asal pretraining:** pada hasil agregat ID-100, backbone JEPA-US-100
+  lebih baik daripada JEPA-ID-100 untuk LP maupun FT pada cumulative
+  log-return. Contoh, US100-FT mencatat MAE/RMSE 0.149330/0.225484, sedangkan
+  ID100-FT 0.153614/0.228795. Ini mendukung manfaat transfer lintas pasar pada
+  eksperimen ini, tetapi belum membuktikan keunggulan universal.
+- **B — Jumlah saham pretraining:** JEPA-US-200 tidak mengungguli JEPA-US-100
+  pada agregat return target ID-100. Misalnya, US200-FT mencatat
+  0.151488/0.226716 dibanding US100-FT 0.149330/0.225484. Menambah jumlah saham
+  pretraining saja tidak otomatis meningkatkan hasil.
+- **C — Adaptasi:** FT memberi error return agregat lebih rendah daripada LP
+  untuk ketiga sumber backbone pretrained pada target ID-100. Jadi pembaruan
+  backbone membantu pada hasil agregat ini, meskipun besarnya perbaikan
+  berbeda menurut sumber pretraining dan metrik.
+- **D — Baseline:** Zero-Return menjadi yang terbaik pada MAE/RMSE cumulative
+  log-return agregat (0.148256/0.223721). Di antara pretrained backbone,
+  US100-FT paling kompetitif; Random Initialization memiliki MAE harga
+  terendah, sementara Zero-Return memiliki RMSE harga terendah.
+- **E — Pengurangan label:** tidak terlihat pola bahwa error selalu meningkat
+  ketika fraction train dikurangi. Zero-Return tidak berubah karena tidak
+  dilatih; pemenang di antara model terlatih bervariasi menurut fraction dan
+  metrik. Karena tiap konfigurasi hanya satu seed/run, hasil sweep ini
+  eksploratif, bukan bukti bahwa data lebih sedikit lebih baik.
+
+### Eksperimen tambahan — perlu dipisahkan dari klaim inti
+
+| Eksperimen tambahan | Cakupan | Cara memosisikannya di PPT |
+|---|---|---|
+| Context length 1 vs 21 | Target ID-100 dan US-100, fraction 1.0; skor test dihitung pada origin tanggal yang sama | Ablasi konteks/analisis sensitivitas; bukan bagian utama A–E. Train dan validation origin tetap berbeda, jadi jangan menyebut context sebagai satu-satunya faktor yang terisolasi. |
+| Target downstream US-100 | Delapan skenario utama serta sweep tambahan 15 run; termasuk transfer JEPA-ID-100→US-100 | Uji transfer/generalitas tambahan. Ini bukan jawaban langsung untuk tujuan utama forecasting saham Indonesia. |
+| Harga dan horizon terpilih | Harga per saham serta H1, H21, H63, H100 dari run yang sama | Analisis pendukung untuk memperjelas skala error dan perubahan performa menurut horizon; bukan eksperimen training terpisah. |
+
+### Alur narasi PPT yang disarankan
+
+1. **Motivasi dan desain:** tujuan forecasting ID-100; jelaskan tiga sumber
+   pretraining dan empat jenis metode downstream.
+2. **Konfigurasi:** tampilkan ringkasan pretraining dan downstream pada dua
+   slide konfigurasi di atas. Tegaskan context pretraining tetap 21 bar,
+   sedangkan context 1/21 adalah variasi input downstream.
+3. **Eksperimen inti A–D:** bandingkan asal pretraining, ukuran universe,
+   LP/FT, dan baseline dengan target ID-100, context 21, fraction 1.0.
+4. **Eksperimen inti E:** lanjutkan dengan sweep label fraction pada data train
+   Indonesia, lalu jelaskan bahwa hasilnya tidak monoton.
+5. **Eksperimen tambahan dan batasan:** tampilkan context 1 vs 21 serta target
+   US-100 sebagai analisis tambahan; sebutkan matched test origin, train/
+   validation yang berbeda, satu seed, dan bahwa hasil bukan uji signifikansi.
 
 MAE/RMSE return menggunakan cumulative log-return, bukan persen langsung.
 MAE/RMSE harga mengukur selisih harga per saham dalam mata uang pasar (USD atau
@@ -151,6 +281,161 @@ Jumlah target valid: 5,160,000 untuk agregat H1-H100; 51,600 per horizon.
 | H21 | **443.990** | 446.426 | 451.678 | 447.135 | 461.247 | 455.272 | 449.365 | 447.434 |
 | H63 | 757.516 | 743.310 | 727.807 | 717.792 | 726.167 | 721.256 | 723.054 | **709.877** |
 | H100 | 906.071 | 893.405 | 858.336 | 855.635 | 860.740 | 860.895 | 857.895 | **854.732** |
+
+## Eksperimen context length 1 dan perbandingan dengan context 21
+
+Semua run context 1 memakai label fraction 1.0 dan seed 42. Tabel berikut
+merangkum metrik dari seluruh test origin yang tersedia pada masing-masing
+run; nilai terendah per kolom dicetak **tebal**.
+
+### Target downstream US-100 — semua test origin context 1
+
+| Skenario | Return MAE | Return RMSE | Price MAE (USD/saham) | Price RMSE (USD/saham) |
+|---|---:|---:|---:|---:|
+| ID100-LP | 0.105243 | 0.149929 | 22.1641 | 42.9363 |
+| ID100-FT | 0.105137 | 0.149877 | 22.1372 | 42.9255 |
+| US100-LP | 0.105054 | 0.149866 | 22.1234 | 42.9303 |
+| US100-FT | 0.104839 | 0.149534 | 22.0985 | **42.8450** |
+| US200-LP | **0.104752** | **0.149298** | 22.1086 | 42.9059 |
+| US200-FT | 0.104903 | 0.149581 | 22.1380 | 42.9700 |
+| Random Initialization | 0.104888 | 0.149725 | 22.1245 | 42.9324 |
+| Zero-Return | 0.106762 | 0.152493 | 22.2922 | 43.3517 |
+
+### Target downstream ID-100 — semua test origin context 1
+
+| Skenario | Return MAE | Return RMSE | Price MAE (IDR/saham) | Price RMSE (IDR/saham) |
+|---|---:|---:|---:|---:|
+| ID100-LP | 0.159454 | 0.238022 | 279.9817 | 681.4431 |
+| ID100-FT | 0.153552 | 0.228678 | 272.9885 | 657.6702 |
+| US100-LP | 0.148522 | 0.224293 | 262.3746 | 637.1017 |
+| US100-FT | 0.147762 | 0.223601 | 260.8267 | 633.7143 |
+| US200-LP | 0.149658 | 0.225464 | 265.5094 | 644.8586 |
+| US200-FT | 0.148955 | 0.224728 | 263.9363 | 640.3639 |
+| Random Initialization | 0.149437 | 0.228843 | 261.8252 | 643.1372 |
+| Zero-Return | **0.147233** | **0.222637** | **261.2297** | **632.7717** |
+
+### Perbandingan test pada origin yang sama
+
+Metrik dihitung ulang dari `predictions.npz` pada irisan tanggal origin context
+1 dan context 21, sehingga setiap pasangan dibandingkan pada tanggal test yang
+sama. Terdapat 552 origin bersama untuk target US-100 dan 516 untuk ID-100.
+Nilai minimum per kolom dicetak **tebal**.
+
+#### Target downstream US-100 — cumulative log-return
+
+| Skenario | MAE ctx 1 | MAE ctx 21 | RMSE ctx 1 | RMSE ctx 21 |
+|---|---:|---:|---:|---:|
+| ID100-LP | 0.105798 | 0.107070 | 0.150757 | 0.152304 |
+| ID100-FT | 0.105699 | 0.106136 | 0.150711 | 0.151101 |
+| US100-LP | 0.105638 | 0.105571 | 0.150713 | 0.150525 |
+| US100-FT | 0.105430 | 0.105461 | 0.150389 | 0.150510 |
+| US200-LP | **0.105331** | 0.106295 | **0.150142** | 0.151510 |
+| US200-FT | 0.105479 | 0.105877 | 0.150423 | 0.151049 |
+| Random Initialization | 0.105478 | 0.105587 | 0.150581 | 0.150765 |
+| Zero-Return | 0.107320 | 0.107320 | 0.153341 | 0.153341 |
+
+#### Target downstream US-100 — harga saham
+
+| Skenario | MAE ctx 1 (USD) | MAE ctx 21 (USD) | RMSE ctx 1 (USD) | RMSE ctx 21 (USD) |
+|---|---:|---:|---:|---:|
+| ID100-LP | 22.3938 | 22.6039 | 43.3467 | 43.7389 |
+| ID100-FT | 22.3711 | 22.4975 | 43.3475 | 43.5413 |
+| US100-LP | 22.3652 | 22.3488 | 43.3733 | 43.3297 |
+| US100-FT | 22.3402 | **22.3262** | **43.2877** | 43.2929 |
+| US200-LP | 22.3499 | 22.4618 | 43.3489 | 43.5314 |
+| US200-FT | 22.3793 | 22.3956 | 43.4116 | 43.4629 |
+| Random Initialization | 22.3714 | 22.3519 | 43.3869 | 43.3602 |
+| Zero-Return | 22.5174 | 22.5174 | 43.7518 | 43.7518 |
+
+#### Target downstream ID-100 — cumulative log-return
+
+| Skenario | MAE ctx 1 | MAE ctx 21 | RMSE ctx 1 | RMSE ctx 21 |
+|---|---:|---:|---:|---:|
+| ID100-LP | 0.160567 | 0.155886 | 0.239312 | 0.231059 |
+| ID100-FT | 0.154550 | 0.153615 | 0.229794 | 0.228795 |
+| US100-LP | 0.149583 | 0.150689 | 0.225449 | 0.226942 |
+| US100-FT | 0.148797 | 0.149330 | 0.224725 | 0.225484 |
+| US200-LP | 0.150733 | 0.152045 | 0.226631 | 0.227291 |
+| US200-FT | 0.150013 | 0.151488 | 0.225867 | 0.226716 |
+| Random Initialization | 0.150343 | 0.149400 | 0.229974 | 0.228109 |
+| Zero-Return | **0.148256** | **0.148256** | **0.223721** | **0.223721** |
+
+#### Target downstream ID-100 — harga saham
+
+| Skenario | MAE ctx 1 (IDR) | MAE ctx 21 (IDR) | RMSE ctx 1 (IDR) | RMSE ctx 21 (IDR) |
+|---|---:|---:|---:|---:|
+| ID100-LP | 282.8450 | 278.8488 | 688.0815 | 671.0905 |
+| ID100-FT | 275.4830 | 273.9301 | 663.4307 | 659.3633 |
+| US100-LP | 264.8543 | 266.7412 | 643.0943 | 647.4456 |
+| US100-FT | **263.2303** | 264.1286 | 639.5518 | 642.0900 |
+| US200-LP | 268.0440 | 271.4027 | 651.0048 | 655.2847 |
+| US200-FT | 266.4224 | 270.7516 | 646.3917 | 653.6909 |
+| Random Initialization | 264.1915 | **262.1517** | 649.3112 | 646.5971 |
+| Zero-Return | 263.5962 | 263.5962 | **638.3866** | **638.3866** |
+
+#### Poin penting
+
+- Pada target US-100, context 1 memberi cumulative log-return MAE/RMSE
+  terendah pada origin yang sama dengan US200-LP (0.105331/0.150142);
+  context 21 terendah dengan US100-FT (0.105461/0.150510). Selisihnya kecil.
+  Untuk error harga, context 21 sedikit lebih baik pada MAE, sedangkan context
+  1 sedikit lebih baik pada RMSE; keduanya dimenangkan US100-FT.
+- Pada target ID-100, Zero-Return tetap memberi error cumulative log-return
+  terendah pada origin bersama dan nilainya sama untuk kedua context. Di antara
+  model pretrained, context 1 dengan US100-FT sedikit lebih baik daripada
+  context 21 (MAE/RMSE 0.148797/0.224725 vs 0.149330/0.225484). Untuk MAE
+  harga, Random Initialization context 21 masih terendah.
+- Tidak ada context yang unggul untuk semua target dan metrik; pola di horizon
+  terpilih juga bervariasi. Perbandingan ini menyamakan tanggal test saja.
+  Origin train/validation dan checkpoint tiap run tidak disamakan, jadi hasil
+  ini bukan isolasi sempurna pengaruh panjang input.
+- Metrik context 1 pada tabel pertama memakai seluruh test origin: 572 untuk
+  US-100 dan 536 untuk ID-100. Context 21 memiliki 552 dan 516 origin. Karena
+  itu, gunakan tabel matched-origin di atas untuk membandingkan context, bukan
+  membandingkan skor semua-origin secara langsung.
+
+#### Pemenang per horizon pada origin test yang sama
+
+Setiap sel menampilkan metode dengan error terendah di antara seluruh skenario
+pada context tersebut. Nilai error yang lebih rendah antara context 1 dan 21
+pada setiap horizon dicetak **tebal**. Return adalah cumulative log-return;
+harga dalam USD/saham untuk US-100 dan IDR/saham untuk ID-100.
+
+##### Target US-100 — cumulative log-return
+
+| Horizon | Context 1 MAE | Context 21 MAE | Context 1 RMSE | Context 21 RMSE |
+|---|---|---|---|---|
+| H1 | Zero-Return (**0.014745**) | Zero-Return (**0.014745**) | Zero-Return (**0.022492**) | Zero-Return (**0.022492**) |
+| H21 | US100-FT (0.071982) | US100-FT (**0.071855**) | US100-FT (0.098993) | US100-FT (**0.098895**) |
+| H63 | US200-LP (**0.125228**) | ID100-FT (0.125328) | US200-LP (**0.168441**) | ID100-FT (0.168597) |
+| H100 | US100-FT (**0.154193**) | US100-FT (0.154273) | US100-FT (**0.208030**) | US100-FT (0.208302) |
+
+##### Target US-100 — harga saham
+
+| Horizon | Context 1 MAE | Context 21 MAE | Context 1 RMSE | Context 21 RMSE |
+|---|---|---|---|---|
+| H1 | Zero-Return (**2.995**) | Zero-Return (**2.995**) | Zero-Return (**6.134**) | Zero-Return (**6.134**) |
+| H21 | US100-FT (14.934) | US100-FT (**14.903**) | US100-FT (27.738) | US200-LP (**27.702**) |
+| H63 | US200-LP (**26.447**) | ID100-FT (26.468) | US200-LP (**48.211**) | ID100-FT (48.267) |
+| H100 | US200-LP (**33.613**) | US200-LP (33.620) | US100-FT (61.441) | US100-FT (**61.416**) |
+
+##### Target ID-100 — cumulative log-return
+
+| Horizon | Context 1 MAE | Context 21 MAE | Context 1 RMSE | Context 21 RMSE |
+|---|---|---|---|---|
+| H1 | Zero-Return (**0.021256**) | Zero-Return (**0.021256**) | Zero-Return (**0.033836**) | Zero-Return (**0.033836**) |
+| H21 | US100-FT (**0.100720**) | Zero-Return (0.100925) | US200-FT (**0.148825**) | Zero-Return (0.149434) |
+| H63 | Zero-Return (**0.174471**) | Zero-Return (**0.174471**) | Zero-Return (**0.247934**) | Zero-Return (**0.247934**) |
+| H100 | US200-FT (**0.221838**) | Random (0.222063) | Zero-Return (0.311677) | US200-FT (**0.311517**) |
+
+##### Target ID-100 — harga saham
+
+| Horizon | Context 1 MAE | Context 21 MAE | Context 1 RMSE | Context 21 RMSE |
+|---|---|---|---|---|
+| H1 | Zero-Return (**38.464**) | Zero-Return (**38.464**) | Zero-Return (**105.335**) | Zero-Return (**105.335**) |
+| H21 | US200-FT (**177.373**) | US100-FT (178.291) | US200-FT (**443.265**) | ID100-LP (443.990) |
+| H63 | US200-FT (**310.550**) | Random (311.335) | US200-FT (**707.106**) | Zero-Return (709.877) |
+| H100 | US100-FT (384.807) | Random (**379.695**) | US100-FT (**852.966**) | Zero-Return (854.732) |
 
 ## Eksperimen label fraction (context 21)
 
@@ -364,17 +649,24 @@ Pada tabel agregat, nilai terbaik dibold untuk setiap fraction dan metrik. Pada 
 
 ## Catatan pembacaan
 
-- Pada hasil utama target US-100 dengan label fraction 1.0, US100-FT memiliki
+- Pada hasil utama context 21 untuk target US-100 dengan label fraction 1.0,
+  US100-FT memiliki
   error agregat terendah, tetapi
   Zero-Return lebih baik pada H1. Perbedaan US100-FT dan US100-LP secara total
   kecil. Transfer JEPA-ID-100 ke US-100 juga telah dijalankan: full fine-tuning
   lebih baik daripada frozen probe secara agregat, tetapi keduanya belum
   mengalahkan US100-FT. ID100-FT memiliki MAE dan RMSE harga terendah pada H63;
   US200-LP unggul pada MAE harga H100 dan RMSE harga H21.
-- Pada hasil utama target ID-100 dengan label fraction 1.0, Zero-Return
+- Pada hasil utama context 21 untuk target ID-100 dengan label fraction 1.0,
+  Zero-Return
   memiliki error cumulative log-return total terendah. Beberapa model terlatih
   mengungguli baseline pada horizon tertentu, tetapi belum ada satu metode
   yang unggul di seluruh horizon dan metrik.
+- Pada perbandingan origin test yang sama, context 1 dan 21 bergantian unggul
+  bergantung pada target, skenario, dan metrik. Untuk target US-100, context 1
+  sedikit menurunkan return MAE/RMSE terbaik; untuk target ID-100, Zero-Return
+  tetap terbaik pada return agregat dan nilainya sama untuk kedua context.
+  Jangan menyimpulkan satu context selalu lebih baik.
 - Harga IDR dan USD tidak dibandingkan lintas pasar. Untuk perbandingan model,
   cumulative log-return lebih sesuai karena tidak bergantung pada skala harga
   saham.
@@ -390,7 +682,7 @@ Pada tabel agregat, nilai terbaik dibold untuk setiap fraction dan metrik. Pada 
 
 ### Eksperimen utama: label fraction 1.0
 
-- **Target US-100:** US100-FT menghasilkan error agregat terendah pada
+- **Target US-100, context 21:** US100-FT menghasilkan error agregat terendah pada
   cumulative log-return (MAE 0.105461; RMSE 0.150510) dan harga
   (MAE USD 22.3262; RMSE USD 43.2929). Keunggulannya atas US100-LP kecil.
   Transfer JEPA-ID-100 menghasilkan return MAE/RMSE 0.107070/0.152304 untuk
@@ -398,7 +690,7 @@ Pada tabel agregat, nilai terbaik dibold untuk setiap fraction dan metrik. Pada 
   mengungguli US100-FT secara agregat. Zero-Return tetap terbaik pada H1.
   ID100-FT terbaik pada MAE dan RMSE harga H63, sementara US200-LP unggul pada
   beberapa metrik harga horizon lain, tetapi tidak secara agregat.
-- **Target ID-100:** Zero-Return menghasilkan MAE/RMSE cumulative log-return
+- **Target ID-100, context 21:** Zero-Return menghasilkan MAE/RMSE cumulative log-return
   agregat terendah (0.148256/0.223721). Random Initialization memiliki MAE
   harga terendah (IDR 262.1517), sedangkan Zero-Return memiliki RMSE harga
   terendah (IDR 638.3866). Di antara backbone pretrained, US100-FT memiliki
@@ -407,6 +699,16 @@ Pada tabel agregat, nilai terbaik dibold untuk setiap fraction dan metrik. Pada 
 - Hasil utama menunjukkan manfaat pretraining bergantung pada target dan
   metrik. Tidak ada satu metode yang unggul pada semua pasar, horizon, dan
   metrik.
+
+### Perbandingan context 1 dengan context 21
+
+Perbandingan matched-origin menunjukkan perbedaan kecil dan tidak konsisten
+antar target. Pada US-100, context 1 dengan US200-LP memiliki return
+MAE/RMSE terendah (0.105331/0.150142), sedikit di bawah hasil terbaik context
+21 dengan US100-FT (0.105461/0.150510). Pada ID-100, Zero-Return tetap
+menghasilkan return MAE/RMSE terendah dan identik pada kedua context.
+Perbandingan ini hanya menyamakan tanggal test; jumlah origin train/validation
+dan proses pelatihan tidak disamakan.
 
 ### Eksperimen pendukung: label fraction
 
@@ -449,10 +751,10 @@ tetap yang digunakan kembali.
   Belum ada pengulangan beberapa seed, confidence interval, atau uji
   signifikansi; selisih kecil tidak boleh dianggap sebagai keunggulan yang
   pasti.
-- Kesimpulan hanya berlaku untuk context length 21, target downstream ID-100
-  dan US-100, serta backbone/metode yang tercantum di tabel. Context length 1,
-  target downstream US-200, dan fraction di bawah 1.0 untuk transfer
-  JEPA-ID-100 ke target US-100 belum dievaluasi dalam hasil ini.
+- Kesimpulan hanya berlaku untuk context length 1 dan 21, target downstream
+  ID-100 dan US-100, serta backbone/metode yang tercantum di tabel. Target
+  downstream US-200 belum dievaluasi. Fraction di bawah 1.0 untuk transfer
+  JEPA-ID-100 ke target US-100 juga belum dievaluasi dalam hasil ini.
 - MAE/RMSE harga adalah error harga per saham dalam mata uang pasar, bukan
   profitabilitas portofolio; nilai USD dan IDR tidak dibandingkan langsung.
   Cumulative log-return lebih sesuai untuk perbandingan lintas pasar.
