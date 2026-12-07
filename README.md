@@ -150,6 +150,107 @@ untuk split train, validation, dan test, termasuk matriks horizon pilihan.
 Run metadata dan konfigurasi efektif juga disimpan. Output bersifat lokal dan
 diabaikan Git.
 
+### Downstream baru — prediksi volatilitas 21 hari ID-100
+
+Eksperimen volatilitas memakai dataset processed ID-100 dan checkpoint JEPA
+yang sama seperti downstream return; dataset Zarr baru tidak perlu dibuat.
+Target dibentuk saat runtime dari harga Close: sample standard deviation
+(`ddof=1`) dari 21 return harian berikutnya. Baseline persistence memakai
+sample standard deviation dari 21 return terakhir pada tanggal prediksi.
+Keduanya tidak diannualisasi, dan label/riwayat baseline dijaga tetap di dalam
+split. JEPA dilatih pada `log(volatility + epsilon)`; MAE/RMSE dan file prediksi
+dilaporkan kembali dalam skala volatilitas harian.
+
+Preflight memeriksa dataset serta checkpoint ketiga backbone:
+
+```powershell
+python scripts\run_volatility_downstream.py --config configs\downstream\volatility_id_100.yaml --preflight
+```
+
+Jalankan smoke test CPU sebelum eksperimen penuh:
+
+```powershell
+python scripts\run_volatility_downstream.py --config configs\downstream\volatility_id_100.yaml --smoke
+```
+
+Matriks penuh menjalankan LP/FT untuk tiga backbone, satu Random Initialization,
+dan baseline volatilitas historis (delapan konfigurasi evaluasi; tujuh training
+run):
+
+```powershell
+python scripts\run_volatility_downstream.py --config configs\downstream\volatility_id_100.yaml --run --device cuda --backbone all --method all
+```
+
+Hasil disimpan terpisah di
+`artifacts/results/downstream/volatility/id_100/<run_name>/`, dengan
+`best.pt` dan `history.csv` untuk run terlatih, metrik MAE/RMSE per split,
+`predictions.npz`, `experiment_config.yaml`, dan `metadata.json`. Setiap run
+JEPA juga melaporkan baseline persistence pada tanggal/saham yang sama.
+
+#### Menjalankan di Kaggle dan mengunduh ZIP hasil
+
+Clone repository memakai alur GitHub PAT yang sudah digunakan sebelumnya;
+simpan PAT sebagai Kaggle Secret, jangan tulis atau tampilkan token di cell.
+Tambahkan sebagai Kaggle Input dataset yang berisi direktori processed
+`data/processed/ipo_before_2015/id_100/` dan tiga checkpoint
+`artifacts/checkpoints/{id_100,us_100,us_200}/epoch_200.pt`. Setelah repo dan
+input tersedia, sesuaikan `input_root` dengan mount Kaggle Input:
+
+```python
+from pathlib import Path
+import yaml
+
+repo = Path("/kaggle/working/jepa-stock-returns")
+input_root = Path("/kaggle/input/your-volatility-input")  # sesuaikan dengan dataset Kaggle
+
+config_path = repo / "configs" / "downstream" / "volatility_id_100.yaml"
+with config_path.open(encoding="utf-8") as file:
+    config = yaml.safe_load(file)
+
+config["data"]["zarr_path"] = str(
+    input_root / "data" / "processed" / "ipo_before_2015" / "id_100" / "features.zarr"
+)
+for backbone in ("id_100", "us_100", "us_200"):
+    config["pretraining"]["checkpoints"][f"jepa_{backbone}"] = str(
+        input_root / "artifacts" / "checkpoints" / backbone / "epoch_200.pt"
+    )
+config["output"]["directory"] = str(
+    repo / "artifacts" / "results" / "downstream" / "volatility" / "id_100"
+)
+kaggle_config = Path("/kaggle/working/volatility_id_100_kaggle.yaml")
+with kaggle_config.open("w", encoding="utf-8") as file:
+    yaml.safe_dump(config, file, sort_keys=False)
+print("Config:", kaggle_config)
+```
+
+Install dependency satu kali, lalu jalankan command berikut dari direktori repo
+di terminal/notebook Kaggle:
+
+```bash
+cd /kaggle/working/jepa-stock-returns
+python -m pip install -r requirements.txt
+python -m pip install -e .
+python scripts/run_volatility_downstream.py --config /kaggle/working/volatility_id_100_kaggle.yaml --preflight
+python scripts/run_volatility_downstream.py --config /kaggle/working/volatility_id_100_kaggle.yaml --smoke
+python scripts/run_volatility_downstream.py --config /kaggle/working/volatility_id_100_kaggle.yaml --run --device cuda --backbone all --method all
+```
+
+Setelah run selesai, buat ZIP agar satu file dapat diunduh dari Kaggle Output;
+isi ZIP mempertahankan struktur `downstream/volatility/id_100/<run_name>/`:
+
+```python
+from pathlib import Path
+import zipfile
+
+results_root = repo / "artifacts" / "results"
+archive_path = Path("/kaggle/working/id100_volatility21_results.zip")
+with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+    for result_file in (results_root / "downstream" / "volatility" / "id_100").rglob("*"):
+        if result_file.is_file():
+            archive.write(result_file, result_file.relative_to(results_root))
+print(f"ZIP siap di Kaggle Output: {archive_path}")
+```
+
 ## Rencana kerja end-to-end
 
 Pekerjaan dilakukan berurutan. Setiap tahap menghasilkan artefak yang

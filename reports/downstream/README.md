@@ -8,6 +8,41 @@ mencatat context length 21; bagian context length 1 mencatat run tambahan
 dengan label fraction 1.0 dan perbandingan test pada origin yang sama. Angka
 yang dilaporkan adalah hasil test.
 
+## Eksperimen lanjutan — prediksi volatilitas 21 hari ID-100
+
+Eksperimen ini merupakan downstream task terpisah dari forecasting return.
+Target adalah sample standard deviation (`ddof=1`) dari 21 return harian
+berikutnya, dihitung dari harga Close dan tidak diannualisasi. Baseline
+persistence menggunakan standar deviasi 21 return harian terakhir pada origin
+yang sama. Keduanya dinilai dengan MAE/RMSE pada tanggal dan saham yang sama.
+Target model dilatih dalam skala `log(volatility + epsilon)` lalu prediksi
+dikembalikan ke skala volatilitas harian untuk evaluasi.
+
+Tidak perlu membuat ulang Zarr atau menormalisasi ulang fitur: runner
+membangun label masa depan dari Close dalam dataset ID-100 yang sudah ada.
+`rvol_21` yang tersimpan di tensor fitur telah dinormalisasi, sehingga baseline
+dihitung kembali dari harga Close mentah. Semua 21 return historis untuk
+baseline dan semua 21 return target dijaga di dalam split yang sama.
+
+Matriks yang disiapkan memakai context downstream 21, label fraction 1.0, seed
+42, dan target ID-100: tiga backbone pretrained (JEPA-ID-100, JEPA-US-100,
+JEPA-US-200) masing-masing dengan frozen probe dan full fine-tuning, satu
+Random Initialization, serta satu historical-volatility persistence baseline.
+Jumlahnya **8 konfigurasi evaluasi, 7 training run**; baseline persistence tidak
+dilatih. Zero-Return tidak dimasukkan karena merupakan baseline return, bukan
+volatilitas. Hasil belum dijalankan; jangan mengutip smoke-test metric sebagai
+hasil eksperimen.
+
+Gunakan konfigurasi [`volatility_id_100.yaml`](../../configs/downstream/volatility_id_100.yaml)
+dan runner [`run_volatility_downstream.py`](../../scripts/run_volatility_downstream.py).
+Preflight, smoke test, dan perintah Kaggle dicantumkan di
+[`README.md`](../../README.md#downstream-baru--prediksi-volatilitas-21-hari-id-100).
+Output ditulis ke
+`artifacts/results/downstream/volatility/id_100/<run_name>/` dengan checkpoint
+dan history untuk run terlatih, metrik per split, metadata/config, serta
+`predictions.npz` yang menyimpan prediksi JEPA, baseline, target aktual,
+mask, ticker, dan tanggal origin.
+
 ## Konfigurasi eksperimen — ringkasan siap-slide
 
 ### Slide 1 — Pretraining JEPA
