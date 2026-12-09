@@ -30,8 +30,33 @@ JEPA-US-200) masing-masing dengan frozen probe dan full fine-tuning, satu
 Random Initialization, serta satu historical-volatility persistence baseline.
 Jumlahnya **8 konfigurasi evaluasi, 7 training run**; baseline persistence tidak
 dilatih. Zero-Return tidak dimasukkan karena merupakan baseline return, bukan
-volatilitas. Hasil belum dijalankan; jangan mengutip smoke-test metric sebagai
-hasil eksperimen.
+volatilitas.
+
+### Hasil test
+
+Seluruh konfigurasi dievaluasi pada 594 forecast origin dan 100 saham
+(`n_valid = 59.400`). Kolom selisih menunjukkan perubahan error relatif terhadap
+baseline persistence: nilai negatif berarti error lebih rendah (lebih baik),
+sedangkan nilai positif berarti error lebih tinggi (lebih buruk).
+
+| Model | MAE | Selisih MAE vs baseline | RMSE | Selisih RMSE vs baseline |
+|---|---:|---:|---:|---:|
+| JEPA-ID100 — Frozen Probe | 0.011694 | +3.82% | 0.020547 | +28.21% |
+| JEPA-ID100 — Full Fine-Tuning | 0.011863 | +5.32% | 0.017907 | +11.74% |
+| JEPA-US100 — Frozen Probe | 0.011861 | +5.31% | 0.026556 | +65.71% |
+| JEPA-US100 — Full Fine-Tuning | 0.011345 | +0.72% | 0.017035 | +6.30% |
+| JEPA-US200 — Frozen Probe | 0.011758 | +4.39% | 0.018293 | +14.15% |
+| JEPA-US200 — Full Fine-Tuning | **0.010728** | **−4.75%** | 0.016340 | +1.96% |
+| Random Initialization | 0.010833 | −3.81% | 0.019563 | +22.08% |
+| Historical volatility — persistence baseline | 0.011263 | 0.00% | **0.016025** | **0.00%** |
+
+JEPA-US200 dengan full fine-tuning menghasilkan MAE terendah, 4.75% lebih
+rendah daripada persistence. Namun, persistence tetap menghasilkan RMSE
+terendah; RMSE JEPA-US200 full fine-tuning lebih tinggi 1.96%. Dengan demikian,
+belum ada model terlatih yang mengungguli baseline pada kedua metrik sekaligus.
+Random Initialization juga memiliki MAE lebih rendah daripada baseline, tetapi
+RMSE-nya lebih tinggi 22.08%. Seluruh frozen probe memiliki MAE dan RMSE lebih
+tinggi daripada persistence.
 
 Gunakan konfigurasi [`volatility_id_100.yaml`](../../configs/downstream/volatility_id_100.yaml)
 dan runner [`run_volatility_downstream.py`](../../scripts/run_volatility_downstream.py).
