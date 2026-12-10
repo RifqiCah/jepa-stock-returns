@@ -72,34 +72,6 @@ def _expected_return_runs() -> set[str]:
     return expected
 
 
-def _validate_seed42_root(seed42_root: Path) -> None:
-    for run_name in _expected_return_runs():
-        run_directory = seed42_root / run_name
-        required = (
-            "metadata.json",
-            "split_metrics.csv",
-            "split_total_metrics.csv",
-            "summary_horizons.csv",
-            "predictions.npz",
-        )
-        missing = [name for name in required if not (run_directory / name).is_file()]
-        if missing:
-            raise FileNotFoundError(
-                f"Seed-42 return artifacts incomplete at {run_directory}: {missing}. "
-                "Attach the previous Kaggle results as an input or pass "
-                "--seed42-root with the directory containing the four run folders."
-            )
-        with (run_directory / "metadata.json").open(encoding="utf-8") as file:
-            metadata = json.load(file)
-        if (
-            metadata.get("seed") != 42
-            or metadata.get("context_length") != 21
-            or metadata.get("data_config", {}).get("target")
-            != "cumulative_log_return"
-        ):
-            raise ValueError(f"Unexpected seed-42 return artifact: {run_directory}")
-
-
 def _copy_provenance(bundle_root: Path, effective_return: Path, effective_xgb: Path) -> None:
     source_files = (
         Path("configs/data.yaml"),
@@ -176,9 +148,9 @@ def _validate_return_outputs(return_base: Path) -> Path:
         encoding="utf-8", newline=""
     ) as file:
         summaries = list(csv.DictReader(file))
-    if not summaries or any(int(row["n_seeds"]) != 3 for row in summaries):
+    if not summaries or any(int(row["n_seeds"]) != 2 for row in summaries):
         raise RuntimeError(
-            "Return summary must include seeds 42, 63, and 73 for each model/split."
+            "Return summary must include only the new seeds 63 and 73."
         )
     return result_root
 
@@ -220,22 +192,11 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cuda")
     parser.add_argument("--seeds", nargs="+", type=int, default=[63, 73])
-    parser.add_argument(
-        "--seed42-root",
-        type=Path,
-        default=PROJECT_ROOT / "artifacts" / "results" / "downstream" / "id_100",
-        help="Read-only previous return output root containing the four seed-42 runs.",
-    )
     args = parser.parse_args()
     if args.device == "cuda" and not torch.cuda.is_available():
         raise RuntimeError("CUDA GPU is unavailable. Select a GPU accelerator in Kaggle.")
     if args.seeds != [63, 73]:
         raise ValueError("This bundle is configured to run only new seeds 63 and 73.")
-
-    seed42_root = args.seed42_root
-    if not seed42_root.is_absolute():
-        seed42_root = (PROJECT_ROOT / seed42_root).resolve()
-    _validate_seed42_root(seed42_root)
 
     required_paths = [
         Path("data/processed/ipo_before_2015/id_100/features.zarr"),
@@ -299,8 +260,7 @@ def main() -> int:
         [
             sys.executable, "-u", str(PROJECT_ROOT / "scripts" / "run_return_multiseed.py"),
             "--config", str(effective_return), "--device", args.device,
-            "--seeds", "63", "73", "--seed42-root", str(seed42_root),
-            "--no-archive",
+            "--seeds", "63", "73", "--no-archive",
         ],
         logs_directory / "return_multiseed.log",
     )
@@ -323,7 +283,7 @@ def main() -> int:
                 "return_target": "cumulative_log_return",
                 "return_context": 21,
                 "new_return_seeds": args.seeds,
-                "seed42_reference": str(seed42_root),
+                "return_summary_seeds": args.seeds,
                 "volatility_target": "forward_realized_volatility_21",
                 "xgboost_runs": 1,
                 "return_results": str(return_result),

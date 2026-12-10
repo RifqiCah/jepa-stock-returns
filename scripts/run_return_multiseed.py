@@ -23,7 +23,6 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 RUNNER = PROJECT_ROOT / "scripts" / "run_downstream.py"
 BACKBONES = ("jepa_id_100", "jepa_us_100", "jepa_us_200")
 RANDOM_INITIALIZATION_BACKBONE = "jepa_id_100"
-OLD_SEED42_ROOT = PROJECT_ROOT / "artifacts" / "results" / "downstream" / "id_100"
 
 
 def _read_config(path: Path) -> dict[str, Any]:
@@ -298,8 +297,8 @@ def main() -> int:
     parser.add_argument(
         "--seed42-root",
         type=Path,
-        default=OLD_SEED42_ROOT,
-        help="Existing seed-42 results root; read-only and used in summaries.",
+        default=None,
+        help="Optional existing seed-42 results root; read-only and excluded by default.",
     )
     parser.add_argument(
         "--no-archive",
@@ -401,16 +400,13 @@ def main() -> int:
             )
 
     old_seed42_root = args.seed42_root
-    if not old_seed42_root.is_absolute():
-        old_seed42_root = (PROJECT_ROOT / old_seed42_root).resolve()
-    if not old_seed42_root.is_dir():
-        print(
-            "Seed-42 return artifacts not found; summaries include only new seeds. "
-            f"Pass --seed42-root when available: {old_seed42_root}",
-            flush=True,
-        )
-        old_seed42_root = None
-    else:
+    if old_seed42_root is not None:
+        if not old_seed42_root.is_absolute():
+            old_seed42_root = (PROJECT_ROOT / old_seed42_root).resolve()
+        if not old_seed42_root.is_dir():
+            raise FileNotFoundError(
+                f"Seed-42 results directory not found: {old_seed42_root}"
+            )
         for run_name in expected_run_names:
             _verify_prediction_alignment(
                 reference_predictions,

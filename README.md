@@ -269,9 +269,9 @@ Output return disimpan terpisah di
 `artifacts/results/downstream/id_100/return_id100_multiseed_<timestamp>/`,
 dengan folder per seed serta ZIP baru di `/kaggle/working/`. Runner menolak
 menimpa folder/ZIP yang sudah ada. Ringkasan melaporkan mean dan simpangan baku
-MAE/RMSE per horizon dan kelompok volatilitas. Secara default seed 42 dibaca
-dari `artifacts/results/downstream/id_100/`; jika berada di lokasi lain, gunakan
-`--seed42-root /path/to/old/id_100/results`.
+MAE/RMSE per horizon dan kelompok volatilitas untuk seed 63 dan 73 saja. Seed 42
+lama tidak dibaca, disalin, atau diubah; hasilnya dapat dibandingkan nanti
+secara terpisah di VS Code.
 
 #### XGBoost — volatilitas 21 hari ID-100
 
@@ -298,19 +298,11 @@ Jika ingin menjalankan seluruh run follow-up dalam satu proses, gunakan
 `run_followup_bundle.py`. Script ini menjalankan seed 63/73 untuk cumulative
 log-return dan satu XGBoost untuk volatilitas, tetapi menyimpan keduanya pada
 subfolder terpisah. ZIP final turut memuat log, summary seed, konfigurasi sumber
-dan efektif (termasuk YAML XGBoost), serta kode runner. Seed 42 dibaca dari
-artefak lama dan tidak dilatih ulang.
+dan efektif (termasuk YAML XGBoost), serta kode runner. Seed 42 tidak diperlukan
+dan tidak dimasukkan ke ringkasan bundle ini.
 
 ```bash
 python scripts/run_followup_bundle.py --device cuda --seeds 63 73
-```
-
-Default seed-42 path adalah `artifacts/results/downstream/id_100/`. Jika hasil
-lama terpasang sebagai Kaggle Input, berikan folder yang langsung berisi
-keempat direktori run seed-42:
-
-```bash
-python scripts/run_followup_bundle.py --device cuda --seeds 63 73 --seed42-root /kaggle/input/old-results/id_100
 ```
 
 Bundle dibuat dengan nama timestamp di `/kaggle/working/`; script menolak
