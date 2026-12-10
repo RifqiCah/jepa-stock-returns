@@ -251,6 +251,71 @@ with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as arc
 print(f"ZIP siap di Kaggle Output: {archive_path}")
 ```
 
+#### Multi-seed JEPA — cumulative log-return ID-100
+
+Multi-seed ini khusus untuk target **cumulative log-return**, bukan volatilitas.
+Runner mengulang Full Fine-Tuning untuk tiga backbone (JEPA-ID100, JEPA-US100,
+JEPA-US200) dan Random Initialization, dengan context 21, label fraction 1.0,
+dropout 0.1, dan seed baru 63 serta 73. Seed 42 yang sudah ada hanya dibaca
+untuk ringkasan; tidak dilatih ulang atau disalin.
+
+Jalankan dari root repository di Kaggle:
+
+```bash
+python scripts/run_return_multiseed.py --device cuda --seeds 63 73
+```
+
+Output return disimpan terpisah di
+`artifacts/results/downstream/id_100/return_id100_multiseed_<timestamp>/`,
+dengan folder per seed serta ZIP baru di `/kaggle/working/`. Runner menolak
+menimpa folder/ZIP yang sudah ada. Ringkasan melaporkan mean dan simpangan baku
+MAE/RMSE per horizon dan kelompok volatilitas. Secara default seed 42 dibaca
+dari `artifacts/results/downstream/id_100/`; jika berada di lokasi lain, gunakan
+`--seed42-root /path/to/old/id_100/results`.
+
+#### XGBoost — volatilitas 21 hari ID-100
+
+XGBoost adalah eksperimen **terpisah** dengan target volatilitas 21 hari ke
+depan—bukan cumulative log-return. Fitur input hanya memakai riwayat sampai
+akhir hari prediksi. Runner memakai split dan sampel valid yang sama dengan
+pipeline volatilitas JEPA/persistence, memilih jumlah boosting round dari
+validation RMSE, lalu mengevaluasi test satu kali.
+
+Preflight dan run XGBoost:
+
+```bash
+python scripts/run_volatility_xgboost.py --config configs/downstream/volatility_id_100_xgboost.yaml --preflight
+python scripts/run_volatility_xgboost.py --config configs/downstream/volatility_id_100_xgboost.yaml
+```
+
+Output XGBoost dan ZIP disimpan terpisah dari eksperimen return dan dari hasil
+volatilitas sebelumnya. XGBoost memerlukan dependency `xgboost` yang tercantum
+di `requirements.txt`.
+
+#### Menjalankan keduanya dan mengunduh satu bundle ZIP di Kaggle
+
+Jika ingin menjalankan seluruh run follow-up dalam satu proses, gunakan
+`run_followup_bundle.py`. Script ini menjalankan seed 63/73 untuk cumulative
+log-return dan satu XGBoost untuk volatilitas, tetapi menyimpan keduanya pada
+subfolder terpisah. ZIP final turut memuat log, summary seed, konfigurasi sumber
+dan efektif (termasuk YAML XGBoost), serta kode runner. Seed 42 dibaca dari
+artefak lama dan tidak dilatih ulang.
+
+```bash
+python scripts/run_followup_bundle.py --device cuda --seeds 63 73
+```
+
+Default seed-42 path adalah `artifacts/results/downstream/id_100/`. Jika hasil
+lama terpasang sebagai Kaggle Input, berikan folder yang langsung berisi
+keempat direktori run seed-42:
+
+```bash
+python scripts/run_followup_bundle.py --device cuda --seeds 63 73 --seed42-root /kaggle/input/old-results/id_100
+```
+
+Bundle dibuat dengan nama timestamp di `/kaggle/working/`; script menolak
+menimpa folder atau ZIP yang sudah ada.
+
 ## Rencana kerja end-to-end
 
 Pekerjaan dilakukan berurutan. Setiap tahap menghasilkan artefak yang

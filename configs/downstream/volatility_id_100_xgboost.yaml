@@ -1,0 +1,34 @@
+data:
+  market: "id"
+  price_currency: "IDR"
+  zarr_path: "data/processed/ipo_before_2015/id_100/features.zarr"
+  max_assets: 100
+  feature_count: 28
+  context_length: 21
+  volatility_window: 21
+  target: "forward_realized_volatility"
+  target_definition: "sample_std_of_next_21_daily_log_returns_ddof_1"
+  baseline: "sample_std_of_previous_21_daily_log_returns_ddof_1"
+  annualized: false
+
+evaluation:
+  epsilon: 1.0e-8
+  save_predictions: true
+
+xgboost:
+  objective: "reg:squarederror"
+  eval_metric: "rmse"
+  n_estimators: 1000
+  max_depth: 4
+  learning_rate: 0.03
+  subsample: 0.8
+  colsample_bytree: 0.8
+  min_child_weight: 5.0
+  reg_lambda: 1.0
+  max_bin: 128
+  early_stopping_rounds: 50
+  n_jobs: 4
+  seed: 42
+
+output:
+  directory: "artifacts/results/downstream/volatility/id_100"
