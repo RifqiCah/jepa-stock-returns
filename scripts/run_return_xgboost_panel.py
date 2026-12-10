@@ -367,8 +367,7 @@ def _fit_global(
         best_panel_predictions, validation_target, validation_mask
     )
 
-    if candidate_id is None:
-        model_path.parent.mkdir(parents=True, exist_ok=True)
+    metadata_path.parent.mkdir(parents=True, exist_ok=True)
     history_path.parent.mkdir(parents=True, exist_ok=True)
     if candidate_id is None:
         booster.save_model(model_path)
