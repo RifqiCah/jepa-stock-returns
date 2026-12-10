@@ -1,12 +1,14 @@
 # Ringkasan Hasil Downstream
 
-Ringkasan ini mencakup eksperimen downstream yang telah selesai sampai
-**7 Desember 2026**. Eksperimen memakai context length 1 atau 21 hari, seed 42,
-checkpoint pretraining epoch 200, dan checkpoint downstream yang dipilih
-berdasarkan validation masked MSE. Tabel utama dan eksperimen label fraction
-mencatat context length 21; bagian context length 1 mencatat run tambahan
-dengan label fraction 1.0 dan perbandingan test pada origin yang sama. Angka
-yang dilaporkan adalah hasil test.
+Ringkasan eksperimen awal di bawah mencakup run yang selesai sampai
+**7 Desember 2026**. Hasil follow-up multi-seed return dan XGBoost volatilitas
+yang selesai pada **10 Desember 2026** ditambahkan sebagai bagian terpisah.
+Eksperimen awal memakai context length 1 atau 21 hari, seed 42, checkpoint
+pretraining epoch 200, dan checkpoint downstream yang dipilih berdasarkan
+validation masked MSE. Tabel utama dan eksperimen label fraction mencatat
+context length 21; bagian context length 1 mencatat run tambahan dengan label
+fraction 1.0 dan perbandingan test pada origin yang sama. Angka yang dilaporkan
+adalah hasil test.
 
 ## Eksperimen lanjutan — prediksi volatilitas 21 hari ID-100
 
@@ -67,6 +69,70 @@ Output ditulis ke
 dan history untuk run terlatih, metrik per split, metadata/config, serta
 `predictions.npz` yang menyimpan prediksi JEPA, baseline, target aktual,
 mask, ticker, dan tanggal origin.
+
+## Hasil follow-up — multi-seed return dan XGBoost volatilitas
+
+Follow-up ini tetap menggunakan **downstream ID-100**. Multi-seed menguji
+cumulative log-return H1–H100; XGBoost adalah eksperimen terpisah untuk
+volatilitas realized 21 hari ke depan. Metrik kedua task tidak dibandingkan
+langsung satu sama lain.
+
+### Cumulative log-return ID-100 — test
+
+Tabel berikut merangkum seluruh horizon H1–H100. Seed 63 dan 73 dijalankan
+oleh bundle; seed 42 lama ditambahkan terpisah setelah konfigurasi run efektif
+dan prediction artifacts diverifikasi selaras. Efektifnya, ketiga seed
+menggunakan target, context 21, dropout 0.1, konfigurasi run yang sama, serta
+target, mask, ticker, dan tanggal origin test yang identik. Konfigurasi umum
+seed 42 juga mencantumkan context 1 dan label fraction lain, tetapi pilihan
+tersebut tidak digunakan pada run yang dirangkum di sini. Nilai setelah `±`
+adalah simpangan baku sampel dari tiga seed. Zero-return adalah baseline
+deterministik, sehingga tidak memiliki simpangan baku seed.
+
+| Model | MAE | RMSE |
+|---|---:|---:|
+| Zero-Return baseline | **0.148256** | **0.223721** |
+| JEPA-ID100 — Full Fine-Tuning | 0.154099 ± 0.001416 | 0.229431 ± 0.001711 |
+| JEPA-US100 — Full Fine-Tuning | 0.149950 ± 0.001403 | 0.226141 ± 0.001825 |
+| JEPA-US200 — Full Fine-Tuning | 0.151507 ± 0.000214 | 0.226613 ± 0.000137 |
+| Random Initialization | 0.150983 ± 0.003038 | 0.229420 ± 0.003409 |
+
+Zero-Return menghasilkan MAE/RMSE agregat lebih rendah daripada seluruh model
+terlatih. Di antara model terlatih, JEPA-US100 memiliki MAE dan RMSE rata-rata
+terendah; JEPA-US200 memiliki simpangan baku terkecil. Ini merupakan ringkasan
+deskriptif dengan tiga seed, bukan uji signifikansi. Hasil seed 63/73 di dalam
+bundle saja memiliki `n=2`; seed 42 ditambahkan hanya untuk tabel tiga-seed ini.
+
+### Volatilitas realized 21 hari ID-100 — XGBoost dan persistence
+
+XGBoost memakai 21 hari konteks, target simpangan baku sampel (`ddof=1`) dari
+21 daily log-return berikutnya, dan tidak menganualisasi volatilitas. Pemilihan
+jumlah boosting round memakai validation RMSE; `best_iteration=120`.
+
+| Split | Model | MAE | RMSE |
+|---|---|---:|---:|
+| Validation | XGBoost | 0.006857 | 0.010203 |
+| Validation | Historical-volatility persistence | 0.007411 | 0.011328 |
+| Test | XGBoost | 0.011331 | 0.017799 |
+| Test | Historical-volatility persistence | **0.011263** | **0.016025** |
+
+Pada validation XGBoost mengungguli persistence, tetapi pada test hasilnya
+sedikit lebih buruk pada MAE dan lebih buruk pada RMSE. Test mencakup 594
+forecast origin dan 59.400 target ticker-origin valid. Target, mask, ticker,
+dan tanggal origin test sama dengan artefak eksperimen JEPA-volatilitas dan
+persistence terdahulu. Hasil ini tidak boleh ditafsirkan sebagai perbandingan
+terhadap model cumulative log-return.
+
+Artefak sumber lokal:
+
+- Multi-seed 63/73: [`seed_total_summary.csv`](../../artifacts/results/downstream/return/return_id100_multiseed_20261210_111445/seed_total_summary.csv)
+  dan [`seed_horizon_summary.csv`](../../artifacts/results/downstream/return/return_id100_multiseed_20261210_111445/seed_horizon_summary.csv).
+- Zero-Return ID-100: [`split_total_metrics.csv`](../../artifacts/results/downstream/id_100/id_100_context_21_none_zero_return_baseline_labels_na/split_total_metrics.csv).
+- XGBoost dan persistence: [`split_metrics.csv`](../../artifacts/results/downstream/volatility_xgboost/split_metrics.csv).
+
+Direktori `artifacts/results/` berisi artefak lokal dan tidak disertakan dalam
+Git. Nilai ringkasan di atas dicatat di README agar tetap terbaca tanpa
+mengunduh model/checkpoint.
 
 ## Konfigurasi eksperimen — ringkasan siap-slide
 

@@ -256,8 +256,8 @@ print(f"ZIP siap di Kaggle Output: {archive_path}")
 Multi-seed ini khusus untuk target **cumulative log-return**, bukan volatilitas.
 Runner mengulang Full Fine-Tuning untuk tiga backbone (JEPA-ID100, JEPA-US100,
 JEPA-US200) dan Random Initialization, dengan context 21, label fraction 1.0,
-dropout 0.1, dan seed baru 63 serta 73. Seed 42 yang sudah ada hanya dibaca
-untuk ringkasan; tidak dilatih ulang atau disalin.
+dropout 0.1, dan seed baru 63 serta 73. Runner hanya merangkum seed 63 dan 73;
+hasil seed 42 lama tidak dibaca, dilatih ulang, atau disalin oleh bundle.
 
 Jalankan dari root repository di Kaggle:
 
