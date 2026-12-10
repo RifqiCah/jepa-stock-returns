@@ -8,6 +8,10 @@ data:
   max_horizon: 100
   target: "cumulative_log_return"
 
+target_pca:
+  n_components: 64
+  random_state: 42
+
 evaluation:
   group_by_volatility: true
   save_predictions: true

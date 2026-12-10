@@ -339,23 +339,26 @@ terputus, jalankan kembali dengan seed/horizon yang sama, `--resume`, dan
 sudah selesai akan digunakan kembali; jangan mengubah YAML atau daftar
 seed/horizon saat melanjutkan run yang sama.
 
-#### XGBoost global full-panel multi-output — input ID-100 yang sepadan
+#### XGBoost global full-panel low-rank multi-output — ID-100
 
 Runner ini menggunakan seluruh panel input pada setiap origin:
 21 hari × 100 saham × 28 fitur, ditambah validity flag seluruh saham
-(60.900 fitur). Satu model global mengeluarkan 10.000 nilai sekaligus
-(100 saham × H1–H100), lalu output disusun kembali ke panel evaluasi yang sama
-dengan downstream lainnya. Dengan demikian XGBoost mendapat informasi pasar
-lintas saham yang juga tersedia pada input downstream. Arsitekturnya tetap
-berbeda: satu global vector-tree booster per seed, bukan backbone pretrained
-JEPA.
+(60.900 fitur). Direct XGBoost multi-output dengan 10.000 target terhenti
+karena batas resource Kaggle, sehingga runner memakai PCA yang di-fit pada
+target train saja. Satu global booster per seed memprediksi 64 komponen target;
+decoder PCA merekonstruksi prediksi ke panel penuh 100 saham × H1–H100 untuk
+evaluasi. Input panel dan bentuk prediksi evaluasi tetap sama dengan downstream
+lainnya, tetapi pendekatan target ini merupakan aproksimasi low-rank dan perlu
+dilaporkan sebagai keterbatasan. Arsitekturnya tetap berbeda dari backbone
+pretrained JEPA.
 
-Strategi `multi_output_tree` masih berstatus experimental di XGBoost. Runner
-menggunakan objective dan validation RMSE bermask agar label yang tidak valid
-diabaikan tanpa membuang seluruh origin; initial `base_score` ditetapkan nol
-agar label yang dimask tidak memengaruhi intercept awal. Sebelum full run, jalankan preflight
-dan pilot; pilot hanya memakai sampel origin untuk memeriksa bahwa full-panel
-fit dapat berjalan pada runtime Kaggle:
+Strategi `multi_output_tree` masih berstatus experimental di XGBoost. Target
+yang tidak valid diimputasi dengan rata-rata target train sebelum proyeksi PCA;
+validasi dan evaluasi akhir tetap memakai mask asli pada panel hasil dekode.
+Pemilihan boosting round memakai latent RMSE, sedangkan pemilihan kandidat dan
+pelaporan memakai masked RMSE hasil rekonstruksi panel. Jalankan preflight dan
+pilot secara terpisah; pilot memeriksa fit low-rank pada sampel origin dan
+melaporkan explained variance PCA serta skor validasi:
 
 ```bash
 python scripts/run_return_xgboost_panel.py --config configs/downstream/forecast_id_xgboost_panel.yaml --preflight
@@ -368,14 +371,14 @@ Jika keduanya berhasil, jalankan tiga seed:
 python scripts/run_return_xgboost_panel.py --config configs/downstream/forecast_id_xgboost_panel.yaml --seeds 42 63 73
 ```
 
-Tuning mencoba enam kombinasi pada seluruh output panel dan memilih satu setelan
-dari pooled masked validation RMSE; test tidak digunakan untuk memilih
-parameter. Untuk tiga seed, ada **3 model final** (satu per seed) dan **6 fit
-tuning** (satu per kandidat), jadi **9 fit total**. Kandidat tuning hanya
-menyimpan metrik dan history; ZIP menyimpan tiga booster final. Pilot menguji
-bentuk input/output penuh pada subset origin, bukan menjamin full-run pasti
-muat. Hasil dan ZIP ditulis ke direktori panel XGBoost yang terpisah dari
-baseline per-saham di atas.
+Tuning mencoba enam kombinasi pada target low-rank dan memilih setelan dari
+pooled validation masked RMSE setelah dekode; test tidak digunakan untuk
+memilih parameter. Untuk tiga seed, ada **3 model final** (satu per seed) dan
+**6 fit tuning** (satu per kandidat), jadi **9 fit total**. ZIP menyimpan tiga
+booster final dan transform PCA train-only. Pilot memakai subset origin, jadi
+tidak menjamin full-run pasti muat. Tinjau explained variance dan skor pilot
+sebelum menjalankan full run. Hasil dan ZIP ditulis ke direktori panel XGBoost
+yang terpisah dari baseline per-saham di atas.
 
 #### Menjalankan keduanya dan mengunduh satu bundle ZIP di Kaggle
 

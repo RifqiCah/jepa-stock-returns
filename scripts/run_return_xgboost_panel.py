@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import gc
+import hashlib
 import json
 import sys
 import tempfile
@@ -30,10 +31,10 @@ from jepa_skripsi.downstream.windows import (  # noqa: E402
     load_forecast_window_dataset,
 )
 from jepa_skripsi.downstream.xgboost_panel_return import (  # noqa: E402
+    PanelTargetPCA,
     PanelReturnSplit,
     build_panel_return_matrix,
     masked_rmse,
-    masked_squared_error_gradients,
 )
 from run_return_xgboost import (  # noqa: E402
     _append_evaluation_rows,
@@ -72,6 +73,8 @@ def _read_config(path: Path) -> dict[str, Any]:
         or int(xgboost_config.get("n_jobs", 0)) <= 0
     ):
         raise ValueError("Invalid multi-output XGBoost training configuration.")
+    if int(config.get("target_pca", {}).get("n_components", 0)) <= 0:
+        raise ValueError("target_pca.n_components must be positive.")
 
     tuning = config.get("tuning", {})
     candidates = tuning.get("candidates", [])
@@ -225,10 +228,7 @@ def _training_params(
     settings.update(
         {
             "seed": seed,
-            "num_target": (
-                int(config["data"]["max_assets"])
-                * int(config["data"]["max_horizon"])
-            ),
+            "num_target": int(config["target_pca"]["n_components"]),
             "nthread": int(config["xgboost"]["n_jobs"]),
             "disable_default_eval_metric": 1,
         }
@@ -236,11 +236,19 @@ def _training_params(
     return settings
 
 
+def _target_transform_signature(transform: PanelTargetPCA) -> str:
+    digest = hashlib.sha256()
+    digest.update(transform.mean.tobytes())
+    digest.update(transform.components.tobytes())
+    return digest.hexdigest()
+
+
 def _fit_global(
     *,
     xgb: Any,
     config: dict[str, Any],
     datasets: dict[str, PanelReturnSplit],
+    target_transform: PanelTargetPCA,
     output_directory: Path,
     seed: int,
     candidate_id: str | None,
@@ -259,9 +267,10 @@ def _fit_global(
         "seed": seed,
         "candidate_id": candidate_id,
         "params": params,
-        "output_count": (
-            int(config["data"]["max_assets"])
-            * int(config["data"]["max_horizon"])
+        "model_output_count": target_transform.component_count,
+        "decoded_output_count": target_transform.output_width,
+        "target_transform_signature": _target_transform_signature(
+            target_transform
         ),
     }
     fit_label = (
@@ -302,39 +311,29 @@ def _fit_global(
     if not train_mask.any() or not validation_mask.any():
         raise ValueError(f"Insufficient valid labels for {fit_label}.")
 
-    train_labels = np.where(train_mask, train_target, 0.0).astype(
-        np.float32, copy=False
+    train_labels = target_transform.transform(train_target, train_mask)
+    validation_labels = target_transform.transform(
+        validation_target, validation_mask
     )
-    validation_labels = np.where(
-        validation_mask, validation_target, 0.0
-    ).astype(np.float32, copy=False)
     train_matrix = xgb.DMatrix(train.features, label=train_labels)
     validation_matrix = xgb.DMatrix(
         validation.features, label=validation_labels
     )
 
-    def objective(prediction: np.ndarray, _matrix: Any) -> tuple[np.ndarray, np.ndarray]:
-        predictions = np.asarray(prediction, dtype=np.float32).reshape(
-            train_target.shape
-        )
-        return masked_squared_error_gradients(
-            predictions, train_target, train_mask
-        )
-
     def validation_metric(
         prediction: np.ndarray, _matrix: Any
     ) -> tuple[str, float]:
         predictions = np.asarray(prediction, dtype=np.float32).reshape(
-            validation_target.shape
+            validation_labels.shape
         )
-        return (
-            "masked_rmse",
-            masked_rmse(predictions, validation_target, validation_mask),
+        return "latent_rmse", float(
+            np.sqrt(np.square(predictions - validation_labels).mean())
         )
 
     print(
         f"Training {fit_label}: origins={train.origin_count}, "
-        f"outputs={train_target.shape[1]}, "
+        f"model_outputs={train_labels.shape[1]}, "
+        f"decoded_outputs={train_target.shape[1]}, "
         f"valid_labels={int(train_mask.sum())}.",
         flush=True,
     )
@@ -345,7 +344,6 @@ def _fit_global(
         train_matrix,
         num_boost_round=int(config["xgboost"]["n_estimators"]),
         evals=[(validation_matrix, "validation")],
-        obj=objective,
         custom_metric=validation_metric,
         early_stopping_rounds=int(
             config["xgboost"]["early_stopping_rounds"]
@@ -354,6 +352,20 @@ def _fit_global(
         verbose_eval=100,
     )
     duration_seconds = time.monotonic() - started
+    best_iteration = int(booster.best_iteration)
+    best_latent_predictions = np.asarray(
+        booster.predict(
+            validation_matrix,
+            iteration_range=(0, best_iteration + 1),
+        ),
+        dtype=np.float32,
+    ).reshape(validation_labels.shape)
+    best_panel_predictions = target_transform.inverse_transform(
+        best_latent_predictions
+    )
+    best_validation_masked_rmse = masked_rmse(
+        best_panel_predictions, validation_target, validation_mask
+    )
 
     if candidate_id is None:
         model_path.parent.mkdir(parents=True, exist_ok=True)
@@ -361,18 +373,18 @@ def _fit_global(
     if candidate_id is None:
         booster.save_model(model_path)
     history = [
-        {"round": round_index + 1, "validation_masked_rmse": value}
+        {"round": round_index + 1, "validation_latent_rmse": value}
         for round_index, value in enumerate(
-            evaluation_history["validation"]["masked_rmse"]
+            evaluation_history["validation"]["latent_rmse"]
         )
     ]
     _write_csv(history_path, history)
-    best_iteration = int(booster.best_iteration)
     metadata = {
         **expected,
         "best_iteration": best_iteration,
-        "best_validation_masked_rmse": float(
-            evaluation_history["validation"]["masked_rmse"][best_iteration]
+        "best_validation_masked_rmse": best_validation_masked_rmse,
+        "best_validation_latent_rmse": float(
+            evaluation_history["validation"]["latent_rmse"][best_iteration]
         ),
         "trained_rounds": len(history),
         "train_origins": train.origin_count,
@@ -388,7 +400,7 @@ def _fit_global(
     print(
         f"Finished {fit_label}: best_iteration={best_iteration}, "
         f"validation_masked_RMSE="
-        f"{metadata['best_validation_masked_rmse']:.8f}, "
+        f"{best_validation_masked_rmse:.8f}, "
         f"duration={duration_seconds:.1f}s.",
         flush=True,
     )
@@ -400,6 +412,7 @@ def _run_tuning(
     xgb: Any,
     config: dict[str, Any],
     datasets: dict[str, PanelReturnSplit],
+    target_transform: PanelTargetPCA,
     output_directory: Path,
     resume: bool,
 ) -> dict[str, Any]:
@@ -416,6 +429,7 @@ def _run_tuning(
             xgb=xgb,
             config=config,
             datasets=datasets,
+            target_transform=target_transform,
             output_directory=output_directory,
             seed=tuning_seed,
             candidate_id=candidate_id,
@@ -455,9 +469,10 @@ def _run_tuning(
         },
         "selection_metric": "pooled_validation_masked_rmse",
         "tuning_seed": tuning_seed,
-        "output_count": (
-            int(config["data"]["max_assets"])
-            * int(config["data"]["max_horizon"])
+        "model_output_count": target_transform.component_count,
+        "decoded_output_count": target_transform.output_width,
+        "target_pca_explained_variance_ratio": (
+            target_transform.explained_variance_ratio
         ),
         "test_used_for_selection": False,
     }
@@ -493,11 +508,47 @@ def _run_pilot(
         "train": _pilot_split(datasets["train"], max_origins=256),
         "validation": _pilot_split(datasets["validation"], max_origins=64),
     }
+    pilot_train = pilot_datasets["train"]
+    target_transform = PanelTargetPCA.fit(
+        pilot_train.targets.reshape(pilot_train.origin_count, -1),
+        pilot_train.target_mask.reshape(pilot_train.origin_count, -1),
+        n_components=int(config["target_pca"]["n_components"]),
+        random_state=int(config["target_pca"].get("random_state", 42)),
+    )
+    print(
+        "Fitted train-only target PCA for pilot: "
+        f"components={target_transform.component_count}, "
+        f"explained_variance_ratio="
+        f"{target_transform.explained_variance_ratio:.4f}.",
+        flush=True,
+    )
+    pilot_validation = pilot_datasets["validation"]
+    validation_targets = pilot_validation.targets.reshape(
+        pilot_validation.origin_count, -1
+    )
+    validation_mask = pilot_validation.target_mask.reshape(
+        pilot_validation.origin_count, -1
+    )
+    validation_scores = target_transform.transform(
+        validation_targets, validation_mask
+    )
+    reconstructed_targets = target_transform.inverse_transform(
+        validation_scores
+    )
+    print(
+        "Pilot validation reference (not a forecast): "
+        "PCA reconstruction masked RMSE="
+        f"{masked_rmse(reconstructed_targets, validation_targets, validation_mask):.8f}; "
+        "zero-return masked RMSE="
+        f"{masked_rmse(np.zeros_like(validation_targets), validation_targets, validation_mask):.8f}.",
+        flush=True,
+    )
     with tempfile.TemporaryDirectory(prefix="xgboost_panel_pilot_") as folder:
         _fit_global(
             xgb=xgb,
             config=pilot_config,
             datasets=pilot_datasets,
+            target_transform=target_transform,
             output_directory=Path(folder),
             seed=int(config["tuning"]["seed"]),
             candidate_id="pilot",
@@ -505,9 +556,9 @@ def _run_pilot(
             resume=False,
         )
     print(
-        "Global 10,000-output multi-output pilot passed. It trained only on "
-        "sampled train/validation origins; test labels were not used for "
-        "training or selection, and no persistent run artifacts were kept.",
+        "Low-rank global-panel pilot passed. XGBoost predicted PCA scores "
+        "which were decoded to all 10,000 outputs; only sampled train/"
+        "validation origins were used and no persistent artifacts were kept.",
         flush=True,
     )
 
@@ -517,6 +568,7 @@ def _collect_seed_predictions(
     xgb: Any,
     output_directory: Path,
     datasets: dict[str, PanelReturnSplit],
+    target_transform: PanelTargetPCA,
     seed: int,
 ) -> dict[str, dict[str, Any]]:
     predictions: dict[str, dict[str, Any]] = {}
@@ -537,18 +589,16 @@ def _collect_seed_predictions(
             ),
             dtype=np.float32,
         )
-        expected_shape = (
-            dataset.origin_count,
-            dataset.ticker_count * dataset.horizon_count,
-        )
+        expected_shape = (dataset.origin_count, target_transform.component_count)
         if flat_predictions.shape != expected_shape:
             raise ValueError(
-                f"Invalid global multi-output shape: {flat_predictions.shape}; "
+                f"Invalid low-rank XGBoost shape: {flat_predictions.shape}; "
                 f"expected {expected_shape}."
             )
         if not np.isfinite(flat_predictions).all():
-            raise ValueError("Global multi-output predictions are non-finite.")
-        prediction_panel = flat_predictions.reshape(dataset.targets.shape)
+            raise ValueError("Low-rank XGBoost predictions are non-finite.")
+        decoded_predictions = target_transform.inverse_transform(flat_predictions)
+        prediction_panel = decoded_predictions.reshape(dataset.targets.shape)
         del booster
         del matrix
         predictions[split_name] = {
@@ -568,6 +618,7 @@ def _evaluate(
     xgb: Any,
     config: dict[str, Any],
     datasets: dict[str, PanelReturnSplit],
+    target_transform: PanelTargetPCA,
     ticker_names: list[str],
     output_directory: Path,
     seeds: list[int],
@@ -589,6 +640,7 @@ def _evaluate(
             xgb=xgb,
             output_directory=output_directory,
             datasets=datasets,
+            target_transform=target_transform,
             seed=seed,
         )
         for split_name, dataset in datasets.items():
@@ -699,7 +751,7 @@ def main() -> int:
     parser.add_argument(
         "--pilot",
         action="store_true",
-        help="Smoke-test global 10,000-output training on sampled origins.",
+        help="Smoke-test low-rank panel training on sampled origins.",
     )
     parser.add_argument(
         "--resume",
@@ -798,6 +850,40 @@ def main() -> int:
             yaml.safe_dump(effective_config, sort_keys=False), encoding="utf-8"
         )
 
+    target_transform_path = output_directory / "target_pca.npz"
+    if args.resume:
+        if not target_transform_path.is_file():
+            raise FileNotFoundError(
+                f"--resume requires the saved target transform: "
+                f"{target_transform_path}"
+            )
+        target_transform = PanelTargetPCA.load(str(target_transform_path))
+        if (
+            target_transform.component_count
+            != int(config["target_pca"]["n_components"])
+            or target_transform.output_width
+            != int(config["data"]["max_assets"])
+            * int(config["data"]["max_horizon"])
+        ):
+            raise ValueError("Saved target PCA dimensions do not match config.")
+    else:
+        train = datasets["train"]
+        target_transform = PanelTargetPCA.fit(
+            train.targets.reshape(train.origin_count, -1),
+            train.target_mask.reshape(train.origin_count, -1),
+            n_components=int(config["target_pca"]["n_components"]),
+            random_state=int(config["target_pca"].get("random_state", 42)),
+        )
+        target_transform.save(str(target_transform_path))
+    print(
+        "Train-only target PCA ready: "
+        f"components={target_transform.component_count}/"
+        f"{target_transform.output_width}, "
+        f"explained_variance_ratio="
+        f"{target_transform.explained_variance_ratio:.4f}.",
+        flush=True,
+    )
+
     tuning_fit_count = len(config["tuning"]["candidates"])
     final_fit_count = len(args.seeds)
     print(f"Output directory: {output_directory}", flush=True)
@@ -811,6 +897,7 @@ def main() -> int:
         xgb=xgb,
         config=config,
         datasets=datasets,
+        target_transform=target_transform,
         output_directory=output_directory,
         resume=args.resume,
     )
@@ -822,6 +909,7 @@ def main() -> int:
             xgb=xgb,
             config=config,
             datasets=datasets,
+            target_transform=target_transform,
             output_directory=output_directory,
             seed=seed,
             candidate_id=None,
@@ -850,6 +938,7 @@ def main() -> int:
         xgb=xgb,
         config=config,
         datasets=datasets,
+        target_transform=target_transform,
         ticker_names=ticker_names,
         output_directory=output_directory,
         seeds=args.seeds,
@@ -865,7 +954,7 @@ def main() -> int:
                 range(1, int(config["data"]["max_horizon"]) + 1)
             ),
             "seeds": args.seeds,
-            "method": "xgboost_global_full_panel_multioutput_tree",
+            "method": "xgboost_global_full_panel_lowrank_multioutput_tree",
             "input_representation": (
                 "flattened context x all tickers x normalized features, "
                 "plus all context asset-validity flags"
@@ -875,6 +964,11 @@ def main() -> int:
                 int(config["data"]["max_assets"]),
                 int(config["data"]["max_horizon"])
             ],
+            "xgboost_output_components": target_transform.component_count,
+            "target_pca_explained_variance_ratio": (
+                target_transform.explained_variance_ratio
+            ),
+            "target_pca_fitted_on": "train split only",
             "final_model_count": len(args.seeds),
             "training_config": config["xgboost"],
             "selected_hyperparameters": selected_parameters,

@@ -5,6 +5,7 @@ from pathlib import Path
 import numpy as np
 
 from jepa_skripsi.downstream.xgboost_panel_return import (
+    PanelTargetPCA,
     build_panel_return_matrix,
     masked_rmse,
     masked_squared_error_gradients,
@@ -83,7 +84,33 @@ def test_masked_multioutput_objective_and_rmse_ignore_invalid_targets() -> None:
     np.testing.assert_allclose(masked_rmse(prediction, target, mask), np.sqrt(3.0))
 
 
-def test_xgboost_vector_tree_trains_and_reloads_masked_multioutput_model(
+def test_panel_target_pca_reconstructs_and_reloads_low_rank_targets(
+    tmp_path: Path,
+) -> None:
+    rng = np.random.default_rng(42)
+    latent = rng.normal(size=(12, 2)).astype(np.float32)
+    components = rng.normal(size=(2, 8)).astype(np.float32)
+    targets = latent @ components + np.arange(8, dtype=np.float32)
+    mask = np.ones_like(targets, dtype=bool)
+
+    transform = PanelTargetPCA.fit(
+        targets, mask, n_components=2, random_state=42
+    )
+    transformed = transform.transform(targets, mask)
+    reconstructed = transform.inverse_transform(transformed)
+
+    assert transform.component_count == 2
+    assert transform.explained_variance_ratio > 0.999
+    np.testing.assert_allclose(reconstructed, targets, atol=1e-4)
+    transform_path = tmp_path / "target_pca.npz"
+    transform.save(str(transform_path))
+    reloaded = PanelTargetPCA.load(str(transform_path))
+    np.testing.assert_allclose(reloaded.mean, transform.mean)
+    np.testing.assert_allclose(reloaded.components, transform.components)
+    assert reloaded.explained_variance_ratio == transform.explained_variance_ratio
+
+
+def test_xgboost_low_rank_panel_model_reloads_and_decodes_full_output(
     tmp_path: Path,
 ) -> None:
     import xgboost as xgb
@@ -95,24 +122,21 @@ def test_xgboost_vector_tree_trains_and_reloads_masked_multioutput_model(
     train_features, validation_features = features[:18], features[18:]
     train_targets, validation_targets = targets[:18], targets[18:]
     train_mask, validation_mask = target_mask[:18], target_mask[18:]
-    train_labels = np.where(train_mask, train_targets, 0.0)
-    validation_labels = np.where(validation_mask, validation_targets, 0.0)
+    transform = PanelTargetPCA.fit(
+        train_targets, train_mask, n_components=4, random_state=42
+    )
+    train_labels = transform.transform(train_targets, train_mask)
+    validation_labels = transform.transform(validation_targets, validation_mask)
     train_matrix = xgb.DMatrix(train_features, label=train_labels)
     validation_matrix = xgb.DMatrix(
         validation_features, label=validation_labels
     )
 
-    def objective(prediction: np.ndarray, _matrix):
-        prediction = prediction.reshape(train_targets.shape)
-        return masked_squared_error_gradients(
-            prediction, train_targets, train_mask
-        )
-
     def validation_metric(prediction: np.ndarray, _matrix):
-        prediction = prediction.reshape(validation_targets.shape)
+        prediction = prediction.reshape(validation_labels.shape)
         return (
-            "masked_rmse",
-            masked_rmse(prediction, validation_targets, validation_mask),
+            "latent_rmse",
+            float(np.sqrt(np.square(prediction - validation_labels).mean())),
         )
 
     evaluation_history = {}
@@ -121,7 +145,7 @@ def test_xgboost_vector_tree_trains_and_reloads_masked_multioutput_model(
             "tree_method": "hist",
             "multi_strategy": "multi_output_tree",
             "objective": "reg:squarederror",
-            "num_target": targets.shape[1],
+            "num_target": transform.component_count,
             "max_depth": 2,
             "base_score": 0.0,
             "nthread": 1,
@@ -130,21 +154,30 @@ def test_xgboost_vector_tree_trains_and_reloads_masked_multioutput_model(
         train_matrix,
         num_boost_round=5,
         evals=[(validation_matrix, "validation")],
-        obj=objective,
         custom_metric=validation_metric,
         early_stopping_rounds=2,
         evals_result=evaluation_history,
         verbose_eval=False,
     )
 
-    assert evaluation_history["validation"]["masked_rmse"]
-    model_path = tmp_path / "multioutput.json"
+    assert evaluation_history["validation"]["latent_rmse"]
+    model_path = tmp_path / "lowrank_multioutput.json"
     booster.save_model(model_path)
     loaded_booster = xgb.Booster()
     loaded_booster.load_model(model_path)
-    prediction = loaded_booster.predict(
+    latent_prediction = loaded_booster.predict(
         validation_matrix,
         iteration_range=(0, booster.best_iteration + 1),
     )
-    assert prediction.shape == validation_targets.shape
-    assert np.isfinite(prediction).all()
+    decoded_prediction = transform.inverse_transform(
+        latent_prediction.reshape(validation_labels.shape)
+    )
+    assert decoded_prediction.shape == validation_targets.shape
+    assert np.isfinite(decoded_prediction).all()
+    assert np.isfinite(
+        masked_rmse(
+            decoded_prediction.reshape(6, 100, 100),
+            validation_targets.reshape(6, 100, 100),
+            validation_mask.reshape(6, 100, 100),
+        )
+    )
