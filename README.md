@@ -339,15 +339,16 @@ terputus, jalankan kembali dengan seed/horizon yang sama, `--resume`, dan
 sudah selesai akan digunakan kembali; jangan mengubah YAML atau daftar
 seed/horizon saat melanjutkan run yang sama.
 
-#### XGBoost full-panel multi-output — input ID-100 yang sepadan
+#### XGBoost global full-panel multi-output — input ID-100 yang sepadan
 
 Runner ini menggunakan seluruh panel input pada setiap origin:
-21 hari × 100 saham × 28 fitur, ditambah validity flag seluruh saham. Setiap
-model ticker mengeluarkan vektor cumulative log-return H1–H100; hasil semua
-ticker disusun kembali ke panel evaluasi yang sama dengan downstream lainnya.
-Dengan demikian XGBoost mendapat informasi pasar lintas saham yang juga tersedia
-pada input downstream. Arsitekturnya tetap berbeda: XGBoost menggunakan satu
-vector-tree model per ticker, bukan backbone pretrained JEPA.
+21 hari × 100 saham × 28 fitur, ditambah validity flag seluruh saham
+(60.900 fitur). Satu model global mengeluarkan 10.000 nilai sekaligus
+(100 saham × H1–H100), lalu output disusun kembali ke panel evaluasi yang sama
+dengan downstream lainnya. Dengan demikian XGBoost mendapat informasi pasar
+lintas saham yang juga tersedia pada input downstream. Arsitekturnya tetap
+berbeda: satu global vector-tree booster per seed, bukan backbone pretrained
+JEPA.
 
 Strategi `multi_output_tree` masih berstatus experimental di XGBoost. Runner
 menggunakan objective dan validation RMSE bermask agar label yang tidak valid
@@ -367,10 +368,13 @@ Jika keduanya berhasil, jalankan tiga seed:
 python scripts/run_return_xgboost_panel.py --config configs/downstream/forecast_id_xgboost_panel.yaml --seeds 42 63 73
 ```
 
-Tuning mencoba enam kombinasi pada empat ticker representatif dan memilih satu
-setelan dari pooled masked validation RMSE; test tidak digunakan untuk memilih
-parameter. Run penuh melakukan 24 fit tuning dan 300 fit final (100 ticker × 3
-seed). Hasil dan ZIP ditulis ke direktori panel XGBoost yang terpisah dari
+Tuning mencoba enam kombinasi pada seluruh output panel dan memilih satu setelan
+dari pooled masked validation RMSE; test tidak digunakan untuk memilih
+parameter. Untuk tiga seed, ada **3 model final** (satu per seed) dan **6 fit
+tuning** (satu per kandidat), jadi **9 fit total**. Kandidat tuning hanya
+menyimpan metrik dan history; ZIP menyimpan tiga booster final. Pilot menguji
+bentuk input/output penuh pada subset origin, bukan menjamin full-run pasti
+muat. Hasil dan ZIP ditulis ke direktori panel XGBoost yang terpisah dari
 baseline per-saham di atas.
 
 #### Menjalankan keduanya dan mengunduh satu bundle ZIP di Kaggle

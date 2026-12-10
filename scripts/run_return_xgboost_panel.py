@@ -74,25 +74,17 @@ def _read_config(path: Path) -> dict[str, Any]:
         raise ValueError("Invalid multi-output XGBoost training configuration.")
 
     tuning = config.get("tuning", {})
-    ticker_indices = [
-        int(value) for value in tuning.get("representative_ticker_indices", [])
-    ]
     candidates = tuning.get("candidates", [])
     candidate_ids = [
         candidate.get("id") for candidate in candidates if isinstance(candidate, dict)
     ]
     if (
-        not ticker_indices
-        or any(index < 0 or index >= 100 for index in ticker_indices)
-        or len(set(ticker_indices)) != len(ticker_indices)
-        or not candidates
+        not candidates
         or len(candidate_ids) != len(candidates)
         or any(not candidate_id for candidate_id in candidate_ids)
         or len(set(candidate_ids)) != len(candidate_ids)
     ):
-        raise ValueError(
-            "Tuning must define unique representative ticker indices and candidate IDs."
-        )
+        raise ValueError("Tuning must define unique candidate IDs.")
     for candidate in candidates:
         if (
             int(candidate.get("max_depth", 0)) <= 0
@@ -135,7 +127,6 @@ def _load_datasets(
 def _preflight(
     config: dict[str, Any],
     datasets: dict[str, PanelReturnSplit],
-    ticker_names: list[str],
 ) -> None:
     data = config["data"]
     expected_width = (
@@ -155,16 +146,6 @@ def _preflight(
                 raise ValueError(
                     f"No valid {split_name} targets for H{horizon + 1}."
                 )
-    if len(ticker_names) != int(data["max_assets"]):
-        raise ValueError("Ticker count does not match the configured asset count.")
-    for ticker_index in config["tuning"]["representative_ticker_indices"]:
-        for split_name, dataset in datasets.items():
-            if not dataset.target_mask[:, ticker_index, :].any():
-                raise ValueError(
-                    f"No valid {split_name} labels for ticker "
-                    f"{ticker_names[ticker_index]}."
-                )
-
     memory_gib = sum(
         dataset.features.nbytes
         + dataset.targets.nbytes
@@ -178,8 +159,9 @@ def _preflight(
         f"{datasets['train'].origin_count}/"
         f"{datasets['validation'].origin_count}/"
         f"{datasets['test'].origin_count}, "
-        f"loaded_array_memory={memory_gib:.2f} GiB, "
-        f"tuning_tickers={len(config['tuning']['representative_ticker_indices'])}.",
+        f"outputs_per_origin="
+        f"{int(data['max_assets']) * int(data['max_horizon'])}, "
+        f"loaded_array_memory={memory_gib:.2f} GiB.",
         flush=True,
     )
 
@@ -207,7 +189,6 @@ def _pilot_split(
 def _model_paths(
     output_directory: Path,
     *,
-    ticker_index: int,
     candidate_id: str | None,
     seed: int,
 ) -> tuple[Path, Path, Path]:
@@ -218,10 +199,11 @@ def _model_paths(
         history_directory = (
             output_directory / "tuning" / "validation_history" / candidate_id
         )
+        stem = "global_panel"
     else:
         model_directory = output_directory / "models" / f"seed_{seed}"
         history_directory = output_directory / "validation_history" / f"seed_{seed}"
-    stem = f"ticker_{ticker_index:03d}"
+        stem = "global_panel"
     return (
         model_directory / f"{stem}.json",
         model_directory / f"{stem}.metadata.json",
@@ -243,7 +225,10 @@ def _training_params(
     settings.update(
         {
             "seed": seed,
-            "num_target": int(config["data"]["max_horizon"]),
+            "num_target": (
+                int(config["data"]["max_assets"])
+                * int(config["data"]["max_horizon"])
+            ),
             "nthread": int(config["xgboost"]["n_jobs"]),
             "disable_default_eval_metric": 1,
         }
@@ -251,14 +236,12 @@ def _training_params(
     return settings
 
 
-def _fit_ticker(
+def _fit_global(
     *,
     xgb: Any,
     config: dict[str, Any],
     datasets: dict[str, PanelReturnSplit],
     output_directory: Path,
-    ticker_index: int,
-    ticker_name: str,
     seed: int,
     candidate_id: str | None,
     parameter_overrides: dict[str, Any] | None,
@@ -266,7 +249,6 @@ def _fit_ticker(
 ) -> dict[str, Any]:
     model_path, metadata_path, history_path = _model_paths(
         output_directory,
-        ticker_index=ticker_index,
         candidate_id=candidate_id,
         seed=seed,
     )
@@ -275,24 +257,29 @@ def _fit_ticker(
     )
     expected = {
         "seed": seed,
-        "ticker_index": ticker_index,
-        "ticker": ticker_name,
         "candidate_id": candidate_id,
         "params": params,
+        "output_count": (
+            int(config["data"]["max_assets"])
+            * int(config["data"]["max_horizon"])
+        ),
     }
     fit_label = (
-        f"seed={seed}, ticker={ticker_name}"
+        f"seed={seed}, global ID-100 panel"
         if candidate_id is None
-        else f"candidate={candidate_id}, ticker={ticker_name}"
+        else f"candidate={candidate_id}, global ID-100 panel"
     )
-    if model_path.exists() or metadata_path.exists() or history_path.exists():
+    required_artifacts = [metadata_path, history_path]
+    if candidate_id is None:
+        required_artifacts.append(model_path)
+    if any(path.exists() for path in required_artifacts):
         if not resume:
             raise FileExistsError(
-                f"Model artifact already exists; use --resume: {model_path}"
+                f"Fit artifacts already exist; use --resume: {metadata_path}"
             )
-        if not all(path.is_file() for path in (model_path, metadata_path, history_path)):
+        if not all(path.is_file() for path in required_artifacts):
             raise FileNotFoundError(
-                f"Partial model artifacts cannot be resumed safely: {model_path}"
+                f"Partial fit artifacts cannot be resumed safely: {metadata_path}"
             )
         metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
         if any(metadata.get(key) != value for key, value in expected.items()):
@@ -304,10 +291,14 @@ def _fit_ticker(
 
     train = datasets["train"]
     validation = datasets["validation"]
-    train_target = train.targets[:, ticker_index, :]
-    train_mask = train.target_mask[:, ticker_index, :]
-    validation_target = validation.targets[:, ticker_index, :]
-    validation_mask = validation.target_mask[:, ticker_index, :]
+    train_target = train.targets.reshape(train.origin_count, -1)
+    train_mask = train.target_mask.reshape(train.origin_count, -1)
+    validation_target = validation.targets.reshape(
+        validation.origin_count, -1
+    )
+    validation_mask = validation.target_mask.reshape(
+        validation.origin_count, -1
+    )
     if not train_mask.any() or not validation_mask.any():
         raise ValueError(f"Insufficient valid labels for {fit_label}.")
 
@@ -343,6 +334,7 @@ def _fit_ticker(
 
     print(
         f"Training {fit_label}: origins={train.origin_count}, "
+        f"outputs={train_target.shape[1]}, "
         f"valid_labels={int(train_mask.sum())}.",
         flush=True,
     )
@@ -363,9 +355,11 @@ def _fit_ticker(
     )
     duration_seconds = time.monotonic() - started
 
-    model_path.parent.mkdir(parents=True, exist_ok=True)
+    if candidate_id is None:
+        model_path.parent.mkdir(parents=True, exist_ok=True)
     history_path.parent.mkdir(parents=True, exist_ok=True)
-    booster.save_model(model_path)
+    if candidate_id is None:
+        booster.save_model(model_path)
     history = [
         {"round": round_index + 1, "validation_masked_rmse": value}
         for round_index, value in enumerate(
@@ -406,93 +400,40 @@ def _run_tuning(
     xgb: Any,
     config: dict[str, Any],
     datasets: dict[str, PanelReturnSplit],
-    ticker_names: list[str],
     output_directory: Path,
     resume: bool,
 ) -> dict[str, Any]:
     tuning = config["tuning"]
     tuning_seed = int(tuning["seed"])
-    ticker_indices = [
-        int(value) for value in tuning["representative_ticker_indices"]
-    ]
-    detailed_rows: list[dict[str, Any]] = []
     summary_rows: list[dict[str, Any]] = []
-    validation = datasets["validation"]
 
     for candidate in tuning["candidates"]:
         candidate_id = str(candidate["id"])
         candidate_params = {
             key: value for key, value in candidate.items() if key != "id"
         }
-        squared_error_sum = 0.0
-        valid_count = 0
-        for ticker_index in ticker_indices:
-            metadata = _fit_ticker(
-                xgb=xgb,
-                config=config,
-                datasets=datasets,
-                output_directory=output_directory,
-                ticker_index=ticker_index,
-                ticker_name=ticker_names[ticker_index],
-                seed=tuning_seed,
-                candidate_id=candidate_id,
-                parameter_overrides=candidate_params,
-                resume=resume,
-            )
-            model_path, _, _ = _model_paths(
-                output_directory,
-                ticker_index=ticker_index,
-                candidate_id=candidate_id,
-                seed=tuning_seed,
-            )
-            booster = xgb.Booster()
-            booster.load_model(model_path)
-            validation_matrix = xgb.DMatrix(validation.features)
-            prediction = np.asarray(
-                booster.predict(
-                    validation_matrix,
-                    iteration_range=(0, int(metadata["best_iteration"]) + 1),
-                ),
-                dtype=np.float32,
-            )
-            target = validation.targets[:, ticker_index, :]
-            mask = validation.target_mask[:, ticker_index, :]
-            if prediction.shape != target.shape:
-                raise ValueError(
-                    f"Expected multi-output predictions shaped {target.shape}, "
-                    f"got {prediction.shape}."
-                )
-            errors = prediction[mask] - target[mask]
-            ticker_squared_error = float(np.square(errors).sum())
-            ticker_valid_count = int(mask.sum())
-            squared_error_sum += ticker_squared_error
-            valid_count += ticker_valid_count
-            detailed_rows.append(
-                {
-                    "candidate_id": candidate_id,
-                    "max_depth": candidate_params["max_depth"],
-                    "learning_rate": candidate_params["learning_rate"],
-                    "ticker_index": ticker_index,
-                    "ticker": ticker_names[ticker_index],
-                    "validation_masked_rmse": float(
-                        np.sqrt(ticker_squared_error / ticker_valid_count)
-                    ),
-                    "validation_valid_labels": ticker_valid_count,
-                    "best_iteration": metadata["best_iteration"],
-                }
-            )
-            del booster, validation_matrix
-            gc.collect()
-
+        metadata = _fit_global(
+            xgb=xgb,
+            config=config,
+            datasets=datasets,
+            output_directory=output_directory,
+            seed=tuning_seed,
+            candidate_id=candidate_id,
+            parameter_overrides=candidate_params,
+            resume=resume,
+        )
         summary_rows.append(
             {
                 "candidate_id": candidate_id,
                 "max_depth": candidate_params["max_depth"],
                 "learning_rate": candidate_params["learning_rate"],
-                "pooled_validation_masked_rmse": float(
-                    np.sqrt(squared_error_sum / valid_count)
-                ),
-                "pooled_validation_valid_labels": valid_count,
+                "pooled_validation_masked_rmse": metadata[
+                    "best_validation_masked_rmse"
+                ],
+                "validation_valid_labels": metadata[
+                    "validation_valid_labels"
+                ],
+                "best_iteration": metadata["best_iteration"],
             }
         )
 
@@ -514,14 +455,13 @@ def _run_tuning(
         },
         "selection_metric": "pooled_validation_masked_rmse",
         "tuning_seed": tuning_seed,
-        "representative_ticker_indices": ticker_indices,
-        "representative_tickers": [
-            ticker_names[index] for index in ticker_indices
-        ],
+        "output_count": (
+            int(config["data"]["max_assets"])
+            * int(config["data"]["max_horizon"])
+        ),
         "test_used_for_selection": False,
     }
     tuning_directory = output_directory / "tuning"
-    _write_csv(tuning_directory / "hyperparameter_search.csv", detailed_rows)
     _write_csv(tuning_directory / "candidate_summary.csv", summary_rows)
     _write_json(tuning_directory / "selected_parameters.json", selected_result)
     print(
@@ -539,7 +479,6 @@ def _run_pilot(
     xgb: Any,
     config: dict[str, Any],
     datasets: dict[str, PanelReturnSplit],
-    ticker_names: list[str],
 ) -> None:
     pilot_config = dict(config)
     pilot_config["xgboost"] = dict(config["xgboost"])
@@ -550,30 +489,25 @@ def _run_pilot(
             "max_depth": min(2, int(config["xgboost"]["max_depth"])),
         }
     )
-    ticker_index = int(
-        config["tuning"]["representative_ticker_indices"][0]
-    )
     pilot_datasets = {
         "train": _pilot_split(datasets["train"], max_origins=256),
         "validation": _pilot_split(datasets["validation"], max_origins=64),
     }
     with tempfile.TemporaryDirectory(prefix="xgboost_panel_pilot_") as folder:
-        _fit_ticker(
+        _fit_global(
             xgb=xgb,
             config=pilot_config,
             datasets=pilot_datasets,
             output_directory=Path(folder),
-            ticker_index=ticker_index,
-            ticker_name=ticker_names[ticker_index],
             seed=int(config["tuning"]["seed"]),
             candidate_id="pilot",
             parameter_overrides=None,
             resume=False,
         )
     print(
-        "Full-panel multi-output pilot passed. It trained only on sampled "
-        "train/validation origins; test labels were not used for training or "
-        "selection, and no persistent run artifacts were kept.",
+        "Global 10,000-output multi-output pilot passed. It trained only on "
+        "sampled train/validation origins; test labels were not used for "
+        "training or selection, and no persistent run artifacts were kept.",
         flush=True,
     )
 
@@ -583,44 +517,39 @@ def _collect_seed_predictions(
     xgb: Any,
     output_directory: Path,
     datasets: dict[str, PanelReturnSplit],
-    ticker_names: list[str],
     seed: int,
 ) -> dict[str, dict[str, Any]]:
     predictions: dict[str, dict[str, Any]] = {}
     for split_name, dataset in datasets.items():
-        prediction_panel = np.zeros_like(dataset.targets, dtype=np.float32)
         matrix = xgb.DMatrix(dataset.features)
-        for ticker_index, ticker_name in enumerate(ticker_names):
-            model_path, metadata_path, _ = _model_paths(
-                output_directory,
-                ticker_index=ticker_index,
-                candidate_id=None,
-                seed=seed,
+        model_path, metadata_path, _ = _model_paths(
+            output_directory,
+            candidate_id=None,
+            seed=seed,
+        )
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        booster = xgb.Booster()
+        booster.load_model(model_path)
+        flat_predictions = np.asarray(
+            booster.predict(
+                matrix,
+                iteration_range=(0, int(metadata["best_iteration"]) + 1),
+            ),
+            dtype=np.float32,
+        )
+        expected_shape = (
+            dataset.origin_count,
+            dataset.ticker_count * dataset.horizon_count,
+        )
+        if flat_predictions.shape != expected_shape:
+            raise ValueError(
+                f"Invalid global multi-output shape: {flat_predictions.shape}; "
+                f"expected {expected_shape}."
             )
-            metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
-            booster = xgb.Booster()
-            booster.load_model(model_path)
-            ticker_predictions = np.asarray(
-                booster.predict(
-                    matrix,
-                    iteration_range=(0, int(metadata["best_iteration"]) + 1),
-                ),
-                dtype=np.float32,
-            )
-            if ticker_predictions.shape != (
-                dataset.origin_count,
-                dataset.horizon_count,
-            ):
-                raise ValueError(
-                    f"Invalid multi-output shape for ticker {ticker_name}: "
-                    f"{ticker_predictions.shape}."
-                )
-            if not np.isfinite(ticker_predictions).all():
-                raise ValueError(
-                    f"Non-finite predictions for ticker {ticker_name}."
-                )
-            prediction_panel[:, ticker_index, :] = ticker_predictions
-            del booster
+        if not np.isfinite(flat_predictions).all():
+            raise ValueError("Global multi-output predictions are non-finite.")
+        prediction_panel = flat_predictions.reshape(dataset.targets.shape)
+        del booster
         del matrix
         predictions[split_name] = {
             "predictions": prediction_panel,
@@ -660,14 +589,13 @@ def _evaluate(
             xgb=xgb,
             output_directory=output_directory,
             datasets=datasets,
-            ticker_names=ticker_names,
             seed=seed,
         )
         for split_name, dataset in datasets.items():
             _append_evaluation_rows(
                 split_name=split_name,
                 seed_label=str(seed),
-                predictor_name="xgboost_multioutput_panel",
+                predictor_name="xgboost_global_multioutput_panel",
                 dataset=dataset,
                 predictions=split_predictions[split_name],
                 horizons=list(range(1, dataset.horizon_count + 1)),
@@ -771,7 +699,7 @@ def main() -> int:
     parser.add_argument(
         "--pilot",
         action="store_true",
-        help="Smoke-test one ticker with sampled origins and temporary artifacts.",
+        help="Smoke-test global 10,000-output training on sampled origins.",
     )
     parser.add_argument(
         "--resume",
@@ -801,7 +729,9 @@ def main() -> int:
     ticker_names = json.loads(
         (dataset_dir / "tickers.json").read_text(encoding="utf-8")
     )
-    _preflight(config, datasets, ticker_names)
+    if len(ticker_names) != int(config["data"]["max_assets"]):
+        raise ValueError("Ticker count does not match the configured asset count.")
+    _preflight(config, datasets)
     if args.preflight:
         return 0
 
@@ -823,7 +753,6 @@ def main() -> int:
             xgb=xgb,
             config=config,
             datasets=datasets,
-            ticker_names=ticker_names,
         )
         return 0
 
@@ -869,23 +798,19 @@ def main() -> int:
             yaml.safe_dump(effective_config, sort_keys=False), encoding="utf-8"
         )
 
-    tuning_fit_count = (
-        len(config["tuning"]["candidates"])
-        * len(config["tuning"]["representative_ticker_indices"])
-    )
-    final_fit_count = len(args.seeds) * int(config["data"]["max_assets"])
+    tuning_fit_count = len(config["tuning"]["candidates"])
+    final_fit_count = len(args.seeds)
     print(f"Output directory: {output_directory}", flush=True)
     print(
         f"Starting {tuning_fit_count + final_fit_count} model fits: "
         f"{tuning_fit_count} validation-tuning fits and "
-        f"{final_fit_count} final ticker models.",
+        f"{final_fit_count} final global models.",
         flush=True,
     )
     selected_parameters = _run_tuning(
         xgb=xgb,
         config=config,
         datasets=datasets,
-        ticker_names=ticker_names,
         output_directory=output_directory,
         resume=args.resume,
     )
@@ -893,38 +818,33 @@ def main() -> int:
     selected_candidate_id = selected_parameters["candidate_id"]
     model_rows: list[dict[str, Any]] = []
     for seed in args.seeds:
-        for ticker_index, ticker_name in enumerate(ticker_names):
-            metadata = _fit_ticker(
-                xgb=xgb,
-                config=config,
-                datasets=datasets,
-                output_directory=output_directory,
-                ticker_index=ticker_index,
-                ticker_name=ticker_name,
-                seed=seed,
-                candidate_id=None,
-                parameter_overrides=selected_params,
-                resume=args.resume,
+        metadata = _fit_global(
+            xgb=xgb,
+            config=config,
+            datasets=datasets,
+            output_directory=output_directory,
+            seed=seed,
+            candidate_id=None,
+            parameter_overrides=selected_params,
+            resume=args.resume,
+        )
+        model_rows.append(
+            {
+                "seed": seed,
+                "selected_candidate_id": selected_candidate_id,
+                "best_iteration": metadata["best_iteration"],
+                "best_validation_masked_rmse": metadata[
+                    "best_validation_masked_rmse"
+                ],
+                "trained_rounds": metadata["trained_rounds"],
+                "train_valid_labels": metadata["train_valid_labels"],
+                "validation_valid_labels": metadata[
+                    "validation_valid_labels"
+                ],
+                "duration_seconds": metadata["duration_seconds"],
+            }
             )
-            model_rows.append(
-                {
-                    "seed": seed,
-                    "ticker_index": ticker_index,
-                    "ticker": ticker_name,
-                    "selected_candidate_id": selected_candidate_id,
-                    "best_iteration": metadata["best_iteration"],
-                    "best_validation_masked_rmse": metadata[
-                        "best_validation_masked_rmse"
-                    ],
-                    "trained_rounds": metadata["trained_rounds"],
-                    "train_valid_labels": metadata["train_valid_labels"],
-                    "validation_valid_labels": metadata[
-                        "validation_valid_labels"
-                    ],
-                    "duration_seconds": metadata["duration_seconds"],
-                }
-            )
-    _write_csv(output_directory / "ticker_models.csv", model_rows)
+    _write_csv(output_directory / "seed_models.csv", model_rows)
 
     total_rows = _evaluate(
         xgb=xgb,
@@ -945,18 +865,20 @@ def main() -> int:
                 range(1, int(config["data"]["max_horizon"]) + 1)
             ),
             "seeds": args.seeds,
-            "method": "xgboost_full_panel_multioutput_tree_per_ticker",
+            "method": "xgboost_global_full_panel_multioutput_tree",
             "input_representation": (
                 "flattened context x all tickers x normalized features, "
                 "plus all context asset-validity flags"
             ),
             "input_feature_width": int(datasets["train"].features.shape[1]),
-            "output_shape_per_ticker_model": [
+            "output_shape_per_global_model": [
+                int(config["data"]["max_assets"]),
                 int(config["data"]["max_horizon"])
             ],
+            "final_model_count": len(args.seeds),
             "training_config": config["xgboost"],
             "selected_hyperparameters": selected_parameters,
-            "selected_models_by_seed_and_ticker": model_rows,
+            "selected_models_by_seed": model_rows,
             "origin_counts": {
                 name: dataset.origin_count for name, dataset in datasets.items()
             },

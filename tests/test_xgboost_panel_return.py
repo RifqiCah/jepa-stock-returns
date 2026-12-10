@@ -89,12 +89,12 @@ def test_xgboost_vector_tree_trains_and_reloads_masked_multioutput_model(
     import xgboost as xgb
 
     rng = np.random.default_rng(42)
-    features = rng.normal(size=(48, 6)).astype(np.float32)
-    targets = rng.normal(size=(48, 4)).astype(np.float32)
+    features = rng.normal(size=(24, 6)).astype(np.float32)
+    targets = rng.normal(size=(24, 100 * 100)).astype(np.float32)
     target_mask = rng.random(size=targets.shape) > 0.15
-    train_features, validation_features = features[:36], features[36:]
-    train_targets, validation_targets = targets[:36], targets[36:]
-    train_mask, validation_mask = target_mask[:36], target_mask[36:]
+    train_features, validation_features = features[:18], features[18:]
+    train_targets, validation_targets = targets[:18], targets[18:]
+    train_mask, validation_mask = target_mask[:18], target_mask[18:]
     train_labels = np.where(train_mask, train_targets, 0.0)
     validation_labels = np.where(validation_mask, validation_targets, 0.0)
     train_matrix = xgb.DMatrix(train_features, label=train_labels)
