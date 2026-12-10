@@ -1,0 +1,56 @@
+data:
+  market: "id"
+  price_currency: "IDR"
+  zarr_path: "data/processed/ipo_before_2015/id_100/features.zarr"
+  max_assets: 100
+  feature_count: 28
+  context_length: 21
+  max_horizon: 100
+  target: "cumulative_log_return"
+
+evaluation:
+  group_by_volatility: true
+  save_predictions: true
+
+xgboost:
+  objective: "reg:squarederror"
+  tree_method: "hist"
+  multi_strategy: "multi_output_tree"
+  base_score: 0.0
+  n_estimators: 1000
+  early_stopping_rounds: 50
+  max_depth: 4
+  learning_rate: 0.03
+  subsample: 0.8
+  colsample_bytree: 0.8
+  min_child_weight: 5.0
+  reg_lambda: 1.0
+  max_bin: 128
+  n_jobs: 4
+  seed: 42
+
+tuning:
+  seed: 42
+  representative_ticker_indices: [0, 33, 66, 99]
+  candidates:
+    - id: "depth3_lr003"
+      max_depth: 3
+      learning_rate: 0.03
+    - id: "depth4_lr003"
+      max_depth: 4
+      learning_rate: 0.03
+    - id: "depth6_lr003"
+      max_depth: 6
+      learning_rate: 0.03
+    - id: "depth3_lr005"
+      max_depth: 3
+      learning_rate: 0.05
+    - id: "depth4_lr005"
+      max_depth: 4
+      learning_rate: 0.05
+    - id: "depth6_lr005"
+      max_depth: 6
+      learning_rate: 0.05
+
+output:
+  directory: "artifacts/results/downstream/xgboost_return_panel/id_100"

@@ -294,11 +294,12 @@ di `requirements.txt`.
 
 #### XGBoost direct cumulative log-return — ID-100, tiga seed
 
-Runner ini membandingkan XGBoost dengan JEPA pada target **cumulative
-log-return** ID-100, bukan target volatilitas. Prediksi dibuat langsung untuk
-setiap horizon H1–H100: tiap horizon memiliki satu model regresi XGBoost
-tersendiri, bukan prediksi autoregresif/rollout. Fitur setiap baris meratakan
-21×28 fitur historis, 21 validity flags, dan 100 ticker one-hot columns.
+Runner ini adalah baseline XGBoost per saham untuk target **cumulative
+log-return** ID-100, bukan target volatilitas. Setiap baris hanya memakai
+riwayat 21 hari saham yang diprediksi, validity flags, dan ticker one-hot;
+karena tidak menerima panel seluruh saham seperti downstream forecaster,
+runner ini bukan perbandingan input-matched. Untuk versi dengan informasi panel
+yang sama, gunakan runner multi-output di bawah.
 
 Preflight dan run penuh di Kaggle:
 
@@ -337,6 +338,40 @@ terputus, jalankan kembali dengan seed/horizon yang sama, `--resume`, dan
 `--output-directory` yang ditampilkan saat run dimulai. Artefak tuning yang
 sudah selesai akan digunakan kembali; jangan mengubah YAML atau daftar
 seed/horizon saat melanjutkan run yang sama.
+
+#### XGBoost full-panel multi-output — input ID-100 yang sepadan
+
+Runner ini menggunakan seluruh panel input pada setiap origin:
+21 hari × 100 saham × 28 fitur, ditambah validity flag seluruh saham. Setiap
+model ticker mengeluarkan vektor cumulative log-return H1–H100; hasil semua
+ticker disusun kembali ke panel evaluasi yang sama dengan downstream lainnya.
+Dengan demikian XGBoost mendapat informasi pasar lintas saham yang juga tersedia
+pada input downstream. Arsitekturnya tetap berbeda: XGBoost menggunakan satu
+vector-tree model per ticker, bukan backbone pretrained JEPA.
+
+Strategi `multi_output_tree` masih berstatus experimental di XGBoost. Runner
+menggunakan objective dan validation RMSE bermask agar label yang tidak valid
+diabaikan tanpa membuang seluruh origin; initial `base_score` ditetapkan nol
+agar label yang dimask tidak memengaruhi intercept awal. Sebelum full run, jalankan preflight
+dan pilot; pilot hanya memakai sampel origin untuk memeriksa bahwa full-panel
+fit dapat berjalan pada runtime Kaggle:
+
+```bash
+python scripts/run_return_xgboost_panel.py --config configs/downstream/forecast_id_xgboost_panel.yaml --preflight
+python scripts/run_return_xgboost_panel.py --config configs/downstream/forecast_id_xgboost_panel.yaml --pilot
+```
+
+Jika keduanya berhasil, jalankan tiga seed:
+
+```bash
+python scripts/run_return_xgboost_panel.py --config configs/downstream/forecast_id_xgboost_panel.yaml --seeds 42 63 73
+```
+
+Tuning mencoba enam kombinasi pada empat ticker representatif dan memilih satu
+setelan dari pooled masked validation RMSE; test tidak digunakan untuk memilih
+parameter. Run penuh melakukan 24 fit tuning dan 300 fit final (100 ticker × 3
+seed). Hasil dan ZIP ditulis ke direktori panel XGBoost yang terpisah dari
+baseline per-saham di atas.
 
 #### Menjalankan keduanya dan mengunduh satu bundle ZIP di Kaggle
 
