@@ -21,6 +21,7 @@ RETURN_CONFIG = PROJECT_ROOT / "configs" / "downstream" / "forecast_id_multiseed
 XGBOOST_CONFIG = (
     PROJECT_ROOT / "configs" / "downstream" / "volatility_id_100_xgboost.yaml"
 )
+DOWNSTREAM_RUNNER = PROJECT_ROOT / "scripts" / "run_downstream.py"
 RETURN_RUNNER = PROJECT_ROOT / "scripts" / "run_return_multiseed.py"
 XGBOOST_RUNNER = PROJECT_ROOT / "scripts" / "run_volatility_xgboost.py"
 RETURN_BACKBONES = ("jepa_id_100", "jepa_us_100", "jepa_us_200")
@@ -242,7 +243,7 @@ def main() -> int:
     _run_logged(
         "return_multiseed_preflight",
         [
-            sys.executable, "-u", str(RUNNER), "--config", str(effective_return),
+            sys.executable, "-u", str(DOWNSTREAM_RUNNER), "--config", str(effective_return),
             "--preflight", "--context", "21",
         ],
         logs_directory / "return_preflight.log",
