@@ -292,6 +292,52 @@ Output XGBoost dan ZIP disimpan terpisah dari eksperimen return dan dari hasil
 volatilitas sebelumnya. XGBoost memerlukan dependency `xgboost` yang tercantum
 di `requirements.txt`.
 
+#### XGBoost direct cumulative log-return — ID-100, tiga seed
+
+Runner ini membandingkan XGBoost dengan JEPA pada target **cumulative
+log-return** ID-100, bukan target volatilitas. Prediksi dibuat langsung untuk
+setiap horizon H1–H100: tiap horizon memiliki satu model regresi XGBoost
+tersendiri, bukan prediksi autoregresif/rollout. Fitur setiap baris meratakan
+21×28 fitur historis, 21 validity flags, dan 100 ticker one-hot columns.
+
+Preflight dan run penuh di Kaggle:
+
+```bash
+python scripts/run_return_xgboost.py --config configs/downstream/forecast_id_xgboost.yaml --preflight
+python scripts/run_return_xgboost.py --config configs/downstream/forecast_id_xgboost.yaml --seeds 42 63 73
+```
+
+Sebelum fit final, runner mencoba enam kombinasi `max_depth` (3, 4, 6) dan
+`learning_rate` (0.03, 0.05), pada horizon representatif H1, H21, H63, H100
+dengan tuning seed 42. Kombinasi dipilih dari pooled validation RMSE pada
+keempat horizon, lalu parameter tersebut dikunci untuk seluruh horizon dan
+seed final. Jadi run penuh melakukan 24 fit tuning dan 300 fit final (324
+seluruhnya). Train set tetap digunakan untuk fitting; validation dipakai untuk
+memilih konfigurasi dan best boosting iteration. `reg:squarederror` melatih
+dengan squared error/MSE; `eval_metric: rmse` hanya memantau akar MSE, yang
+memberi urutan model sama untuk early stopping dan pemilihan konfigurasi.
+Maksimum 1.000 rounds adalah batas, bukan jumlah rounds yang pasti: tiap model
+berhenti setelah 50 rounds tanpa perbaikan. Test tidak ikut tuning dan hanya
+digunakan untuk evaluasi akhir.
+
+`tuning/hyperparameter_search.csv` menyimpan validation RMSE per kandidat dan
+horizon; `tuning/candidate_summary.csv` menyimpan pooled score dan
+`tuning/selected_parameters.json` mencatat parameter terpilih. Model final dan
+`horizon_models.csv` mencatat kandidat terpilih, best iteration, serta riwayat
+validation masing-masing horizon. CPU digunakan (`tree_method=hist`,
+`n_jobs=4`); konfigurasi ini tidak meminta GPU. Untuk mengukur waktu fit final
+pada horizon representatif (selain 24 fit tuning), jalankan pilot:
+
+```bash
+python scripts/run_return_xgboost.py --config configs/downstream/forecast_id_xgboost.yaml --seeds 42 --horizons 1 21 63 100
+```
+
+Setiap eksekusi membuat output dan ZIP bertimestamp yang terpisah. Jika run
+terputus, jalankan kembali dengan seed/horizon yang sama, `--resume`, dan
+`--output-directory` yang ditampilkan saat run dimulai. Artefak tuning yang
+sudah selesai akan digunakan kembali; jangan mengubah YAML atau daftar
+seed/horizon saat melanjutkan run yang sama.
+
 #### Menjalankan keduanya dan mengunduh satu bundle ZIP di Kaggle
 
 Jika ingin menjalankan seluruh run follow-up dalam satu proses, gunakan
