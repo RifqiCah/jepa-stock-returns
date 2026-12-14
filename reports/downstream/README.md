@@ -1,8 +1,9 @@
 # Ringkasan Hasil Downstream
 
 Ringkasan eksperimen awal di bawah mencakup run yang selesai sampai
-**7 Desember 2026**. Hasil follow-up multi-seed return dan XGBoost volatilitas
-yang selesai pada **10 Desember 2026** ditambahkan sebagai bagian terpisah.
+**7 Desember 2026**. Hasil follow-up multi-seed return, XGBoost cumulative
+log-return, dan XGBoost volatilitas yang selesai pada **10 Desember 2026**
+ditambahkan sebagai bagian terpisah.
 Eksperimen awal memakai context length 1 atau 21 hari, seed 42, checkpoint
 pretraining epoch 200, dan checkpoint downstream yang dipilih berdasarkan
 validation masked MSE. Tabel utama dan eksperimen label fraction mencatat
@@ -29,10 +30,10 @@ baseline dan semua 21 return target dijaga di dalam split yang sama.
 Matriks yang disiapkan memakai context downstream 21, label fraction 1.0, seed
 42, dan target ID-100: tiga backbone pretrained (JEPA-ID-100, JEPA-US-100,
 JEPA-US-200) masing-masing dengan frozen probe dan full fine-tuning, satu
-Random Initialization, serta satu historical-volatility persistence baseline.
-Jumlahnya **8 konfigurasi evaluasi, 7 training run**; baseline persistence tidak
-dilatih. Zero-Return tidak dimasukkan karena merupakan baseline return, bukan
-volatilitas.
+Random Initialization, satu historical-volatility persistence baseline, serta
+XGBoost volatilitas. Jumlahnya **9 konfigurasi evaluasi, 8 training run**;
+baseline persistence tidak dilatih. Zero-Return tidak dimasukkan karena
+merupakan baseline return, bukan volatilitas.
 
 ### Hasil test
 
@@ -50,6 +51,7 @@ sedangkan nilai positif berarti error lebih tinggi (lebih buruk).
 | JEPA-US200 — Frozen Probe | 0.011758 | +4.39% | 0.018293 | +14.15% |
 | JEPA-US200 — Full Fine-Tuning | **0.010728** | **−4.75%** | 0.016340 | +1.96% |
 | Random Initialization | 0.010833 | −3.81% | 0.019563 | +22.08% |
+| XGBoost volatility (seed 42) | 0.011331 | +0.61% | 0.017799 | +11.06% |
 | Historical volatility — persistence baseline | 0.011263 | 0.00% | **0.016025** | **0.00%** |
 
 JEPA-US200 dengan full fine-tuning menghasilkan MAE terendah, 4.75% lebih
@@ -58,7 +60,9 @@ terendah; RMSE JEPA-US200 full fine-tuning lebih tinggi 1.96%. Dengan demikian,
 belum ada model terlatih yang mengungguli baseline pada kedua metrik sekaligus.
 Random Initialization juga memiliki MAE lebih rendah daripada baseline, tetapi
 RMSE-nya lebih tinggi 22.08%. Seluruh frozen probe memiliki MAE dan RMSE lebih
-tinggi daripada persistence.
+tinggi daripada persistence. XGBoost volatility memiliki MAE 0.61% dan RMSE
+11.06% lebih tinggi daripada persistence pada test; jadi, XGBoost juga belum
+mengungguli baseline persistence pada kedua metrik.
 
 Gunakan konfigurasi [`volatility_id_100.yaml`](../../configs/downstream/volatility_id_100.yaml)
 dan runner [`run_volatility_downstream.py`](../../scripts/run_volatility_downstream.py).
@@ -79,15 +83,13 @@ langsung satu sama lain.
 
 ### Cumulative log-return ID-100 — test
 
-Tabel berikut merangkum seluruh horizon H1–H100. Seed 63 dan 73 dijalankan
+Tabel berikut merangkum seluruh horizon H1–H100. Seed 63 dan 73 JEPA dijalankan
 oleh bundle; seed 42 lama ditambahkan terpisah setelah konfigurasi run efektif
-dan prediction artifacts diverifikasi selaras. Efektifnya, ketiga seed
-menggunakan target, context 21, dropout 0.1, konfigurasi run yang sama, serta
-target, mask, ticker, dan tanggal origin test yang identik. Konfigurasi umum
-seed 42 juga mencantumkan context 1 dan label fraction lain, tetapi pilihan
-tersebut tidak digunakan pada run yang dirangkum di sini. Nilai setelah `±`
-adalah simpangan baku sampel dari tiga seed. Zero-return adalah baseline
-deterministik, sehingga tidak memiliki simpangan baku seed.
+dan prediction artifacts diverifikasi selaras. Ketiga seed JEPA memakai target,
+context 21, dropout 0.1, serta target, mask, ticker, dan tanggal origin test
+yang sama. Nilai setelah `±` adalah simpangan baku sampel. XGBoost memakai
+seed 42, 63, dan 73 pada split test dan target valid yang sama. Zero-return
+adalah baseline deterministik, sehingga tidak memiliki simpangan baku seed.
 
 | Model | MAE | RMSE |
 |---|---:|---:|
@@ -96,12 +98,33 @@ deterministik, sehingga tidak memiliki simpangan baku seed.
 | JEPA-US100 — Full Fine-Tuning | 0.149950 ± 0.001403 | 0.226141 ± 0.001825 |
 | JEPA-US200 — Full Fine-Tuning | 0.151507 ± 0.000214 | 0.226613 ± 0.000137 |
 | Random Initialization | 0.150983 ± 0.003038 | 0.229420 ± 0.003409 |
+| XGBoost direct per-horizon | 0.149083 ± 0.000033 | 0.226143 ± 0.000077 |
 
 Zero-Return menghasilkan MAE/RMSE agregat lebih rendah daripada seluruh model
-terlatih. Di antara model terlatih, JEPA-US100 memiliki MAE dan RMSE rata-rata
-terendah; JEPA-US200 memiliki simpangan baku terkecil. Ini merupakan ringkasan
-deskriptif dengan tiga seed, bukan uji signifikansi. Hasil seed 63/73 di dalam
-bundle saja memiliki `n=2`; seed 42 ditambahkan hanya untuk tabel tiga-seed ini.
+terlatih: XGBoost memiliki MAE test 0.56% lebih tinggi dan RMSE 1.08% lebih
+tinggi daripada Zero-Return. Di antara model terlatih, XGBoost mencatat MAE
+rata-rata terendah, sementara RMSE-nya praktis sama dengan JEPA-US100 full
+fine-tuning pada presisi tabel. Perbedaan kecil ini bersifat deskriptif, bukan
+bukti keunggulan statistik. XGBoost juga lebih baik daripada Random
+Initialization pada kedua metrik agregat. Secara per-horizon, Zero-Return
+memiliki RMSE lebih rendah daripada XGBoost di seluruh H1–H100; XGBoost hanya
+memiliki MAE lebih rendah pada H30.
+
+Perbandingan ini memakai test set yang sama (516 origin, 100 ticker, 5.160.000
+target valid), tetapi **bukan perbandingan input-matched**. Hasil XGBoost pada
+folder `xgboost_return_id100_20261210_174636` adalah metode
+`xgboost_direct_per_horizon`: tiap baris input menggunakan histori ticker yang
+diprediksi, validity flags, dan ticker one-hot; tidak menggunakan fitur seluruh
+panel seperti backbone JEPA. Run ini menghasilkan 300 booster final (100
+horizon × 3 seed), setelah 24 fit tuning (6 kandidat × 4 horizon representatif).
+Karena input dan arsitektur berbeda, hasilnya adalah baseline pembanding,
+bukan bukti langsung bahwa satu pendekatan unggul dengan informasi yang sama.
+Ini juga **bukan** eksperimen global low-rank PCA XGBoost yang didokumentasikan
+di README utama.
+
+Tabel tiga-seed yang telah diselaraskan tetap bersifat deskriptif, bukan uji
+signifikansi. File bundle JEPA seed 63/73 saja memiliki `n=2`; seed 42
+ditambahkan setelah prediction artifacts-nya diverifikasi sepadan.
 
 ### Volatilitas realized 21 hari ID-100 — XGBoost dan persistence
 
@@ -127,6 +150,9 @@ Artefak sumber lokal:
 
 - Multi-seed 63/73: [`seed_total_summary.csv`](../../artifacts/results/downstream/return/return_id100_multiseed_20261210_111445/seed_total_summary.csv)
   dan [`seed_horizon_summary.csv`](../../artifacts/results/downstream/return/return_id100_multiseed_20261210_111445/seed_horizon_summary.csv).
+- XGBoost direct per-horizon: [`seed_total_summary.csv`](../../artifacts/results/downstream/xgboost_return_id100_20261210_174636/seed_total_summary.csv),
+  [`seed_horizon_summary.csv`](../../artifacts/results/downstream/xgboost_return_id100_20261210_174636/seed_horizon_summary.csv),
+  dan [`metadata.json`](../../artifacts/results/downstream/xgboost_return_id100_20261210_174636/metadata.json).
 - Zero-Return ID-100: [`split_total_metrics.csv`](../../artifacts/results/downstream/id_100/id_100_context_21_none_zero_return_baseline_labels_na/split_total_metrics.csv).
 - XGBoost dan persistence: [`split_metrics.csv`](../../artifacts/results/downstream/volatility_xgboost/split_metrics.csv).
 
