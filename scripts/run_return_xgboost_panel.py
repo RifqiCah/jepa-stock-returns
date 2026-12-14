@@ -31,8 +31,10 @@ from jepa_skripsi.downstream.windows import (  # noqa: E402
     load_forecast_window_dataset,
 )
 from jepa_skripsi.downstream.xgboost_panel_return import (  # noqa: E402
+    PANEL_TRAINING_MATRIX,
     PanelTargetPCA,
     PanelReturnSplit,
+    build_panel_quantile_matrices,
     build_panel_return_matrix,
     masked_rmse,
 )
@@ -103,12 +105,15 @@ def _read_config(path: Path) -> dict[str, Any]:
 
 
 def _load_datasets(
-    config: dict[str, Any],
+    config: dict[str, Any], *, include_test: bool = True
 ) -> dict[str, PanelReturnSplit]:
     data = config["data"]
     dataset_dir = _resolve_path(data["zarr_path"]).parent
     datasets: dict[str, PanelReturnSplit] = {}
-    for split_name in ("train", "validation", "test"):
+    split_names = ("train", "validation")
+    if include_test:
+        split_names += ("test",)
+    for split_name in split_names:
         print(f"Preparing full-panel {split_name} matrix...", flush=True)
         dataset = load_forecast_window_dataset(
             dataset_dir,
@@ -158,18 +163,22 @@ def _preflight(
         dataset.features.nbytes
         + dataset.targets.nbytes
         + dataset.target_mask.nbytes
+        + dataset.base_close.nbytes
+        + dataset.future_close.nbytes
+        + dataset.origin_dates.nbytes
         for dataset in datasets.values()
     ) / (1024**3)
+    split_names = "/".join(datasets)
+    origin_counts = "/".join(
+        str(dataset.origin_count) for dataset in datasets.values()
+    )
     print(
         "Full-panel XGBoost preflight passed: "
         f"feature_width={expected_width}, "
-        f"origins(train/validation/test)="
-        f"{datasets['train'].origin_count}/"
-        f"{datasets['validation'].origin_count}/"
-        f"{datasets['test'].origin_count}, "
+        f"origins({split_names})={origin_counts}, "
         f"outputs_per_origin="
         f"{int(data['max_assets']) * int(data['max_horizon'])}, "
-        f"loaded_array_memory={memory_gib:.2f} GiB.",
+        f"loaded_host_arrays={memory_gib:.2f} GiB (excludes XGBoost workspace).",
         flush=True,
     )
 
@@ -287,6 +296,7 @@ def _fit_global(
         "target_transform_signature": _target_transform_signature(
             target_transform
         ),
+        "training_matrix": PANEL_TRAINING_MATRIX,
     }
     fit_label = (
         f"seed={seed}, global ID-100 panel"
@@ -330,9 +340,22 @@ def _fit_global(
     validation_labels = target_transform.transform(
         validation_target, validation_mask
     )
-    train_matrix = xgb.DMatrix(train.features, label=train_labels)
-    validation_matrix = xgb.DMatrix(
-        validation.features, label=validation_labels
+    max_bin = int(params.get("max_bin", 256))
+    print(
+        f"Building {PANEL_TRAINING_MATRIX} for {fit_label}: "
+        f"train/validation={train.origin_count}/{validation.origin_count}, "
+        f"feature_width={train.features.shape[1]}, max_bin={max_bin}, "
+        f"max_depth={params['max_depth']}.",
+        flush=True,
+    )
+    train_matrix, validation_matrix = build_panel_quantile_matrices(
+        xgb,
+        train.features,
+        train_labels,
+        validation.features,
+        validation_labels,
+        max_bin=max_bin,
+        nthread=params["nthread"],
     )
 
     def validation_metric(
@@ -508,20 +531,35 @@ def _run_pilot(
     xgb: Any,
     config: dict[str, Any],
     datasets: dict[str, PanelReturnSplit],
+    full_size: bool,
 ) -> None:
     pilot_config = dict(config)
     pilot_config["xgboost"] = dict(config["xgboost"])
-    pilot_config["xgboost"].update(
-        {
-            "n_estimators": 5,
-            "early_stopping_rounds": 2,
-            "max_depth": min(2, int(config["xgboost"]["max_depth"])),
+    rounds = min(5, int(config["xgboost"]["n_estimators"]))
+    pilot_config["xgboost"]["n_estimators"] = rounds
+    candidate_overrides = None
+    candidate_id = "pilot"
+    if full_size:
+        candidate = max(
+            config["tuning"]["candidates"], key=lambda row: int(row["max_depth"])
+        )
+        candidate_id = f"full_size_pilot_{candidate['id']}"
+        candidate_overrides = {
+            key: value for key, value in candidate.items() if key != "id"
         }
-    )
-    pilot_datasets = {
-        "train": _pilot_split(datasets["train"], max_origins=256),
-        "validation": _pilot_split(datasets["validation"], max_origins=64),
-    }
+        pilot_config["xgboost"]["early_stopping_rounds"] = rounds
+        pilot_datasets = datasets
+    else:
+        pilot_config["xgboost"].update(
+            {
+                "early_stopping_rounds": 2,
+                "max_depth": min(2, int(config["xgboost"]["max_depth"])),
+            }
+        )
+        pilot_datasets = {
+            "train": _pilot_split(datasets["train"], max_origins=256),
+            "validation": _pilot_split(datasets["validation"], max_origins=64),
+        }
     pilot_train = pilot_datasets["train"]
     target_transform = PanelTargetPCA.fit(
         pilot_train.targets.reshape(pilot_train.origin_count, -1),
@@ -565,14 +603,18 @@ def _run_pilot(
             target_transform=target_transform,
             output_directory=Path(folder),
             seed=int(config["tuning"]["seed"]),
-            candidate_id="pilot",
-            parameter_overrides=None,
+            candidate_id=candidate_id,
+            parameter_overrides=candidate_overrides,
             resume=False,
         )
+    scope = (
+        "full train and validation splits"
+        if full_size
+        else "sampled train and validation origins"
+    )
     print(
-        "Low-rank global-panel pilot passed. XGBoost predicted PCA scores "
-        "which were decoded to all 10,000 outputs; only sampled train/"
-        "validation origins were used and no persistent artifacts were kept.",
+        f"XGBoost pilot passed: {scope}, up to {rounds} boosting rounds. "
+        "No persistent artifacts were kept.",
         flush=True,
     )
 
@@ -766,11 +808,20 @@ def main() -> int:
         help="Override the configured XGBoost device.",
     )
     parser.add_argument("--output-directory", type=Path)
-    parser.add_argument("--preflight", action="store_true")
-    parser.add_argument(
+    check_mode = parser.add_mutually_exclusive_group()
+    check_mode.add_argument("--preflight", action="store_true")
+    check_mode.add_argument(
         "--pilot",
         action="store_true",
         help="Smoke-test low-rank panel training on sampled origins.",
+    )
+    check_mode.add_argument(
+        "--full-size-pilot",
+        action="store_true",
+        help=(
+            "Fit at most five rounds with full train/validation and the "
+            "deepest tuning candidate."
+        ),
     )
     parser.add_argument(
         "--resume",
@@ -787,12 +838,13 @@ def main() -> int:
         parser.error("--seeds must contain unique seed values.")
     if args.resume and not args.output_directory:
         parser.error("--resume requires --output-directory.")
-    if (args.preflight or args.pilot) and (
+    pilot = args.pilot or args.full_size_pilot
+    if (args.preflight or pilot) and (
         args.resume or args.output_directory or args.no_archive
     ):
-        parser.error("--preflight/--pilot cannot be combined with output/resume options.")
-    if args.preflight and args.pilot:
-        parser.error("--preflight and --pilot are separate checks.")
+        parser.error(
+            "Preflight and pilot modes cannot be combined with output/resume options."
+        )
 
     config = _read_config(_resolve_path(args.config))
     if args.device is not None:
@@ -816,7 +868,7 @@ def main() -> int:
         _validate_device_support(xgb, device)
         print(f"XGBoost device: {device}", flush=True)
 
-    datasets = _load_datasets(config)
+    datasets = _load_datasets(config, include_test=not pilot)
     dataset_dir = _resolve_path(config["data"]["zarr_path"]).parent
     ticker_names = json.loads(
         (dataset_dir / "tickers.json").read_text(encoding="utf-8")
@@ -829,11 +881,12 @@ def main() -> int:
 
     if xgb is None:
         raise RuntimeError("XGBoost was not initialized for model training.")
-    if args.pilot:
+    if pilot:
         _run_pilot(
             xgb=xgb,
             config=config,
             datasets=datasets,
+            full_size=args.full_size_pilot,
         )
         return 0
 
@@ -845,7 +898,11 @@ def main() -> int:
         output_directory = _resolve_path(args.output_directory)
         result_tag = output_directory.name
     zip_path = PROJECT_ROOT.parent / f"{result_tag}.zip"
-    run_signature = {"config": config, "seeds": args.seeds}
+    run_signature = {
+        "config": config,
+        "seeds": args.seeds,
+        "training_matrix": PANEL_TRAINING_MATRIX,
+    }
     manifest_path = output_directory / "run_manifest.json"
 
     if args.resume:
@@ -1000,6 +1057,7 @@ def main() -> int:
             "target_pca_fitted_on": "train split only",
             "final_model_count": len(args.seeds),
             "training_config": config["xgboost"],
+            "training_matrix": PANEL_TRAINING_MATRIX,
             "selected_hyperparameters": selected_parameters,
             "selected_models_by_seed": model_rows,
             "origin_counts": {

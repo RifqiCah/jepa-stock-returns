@@ -6,6 +6,7 @@ import numpy as np
 
 from jepa_skripsi.downstream.xgboost_panel_return import (
     PanelTargetPCA,
+    build_panel_quantile_matrices,
     build_panel_return_matrix,
     masked_rmse,
     masked_squared_error_gradients,
@@ -127,10 +128,20 @@ def test_xgboost_low_rank_panel_model_reloads_and_decodes_full_output(
     )
     train_labels = transform.transform(train_targets, train_mask)
     validation_labels = transform.transform(validation_targets, validation_mask)
-    train_matrix = xgb.DMatrix(train_features, label=train_labels)
-    validation_matrix = xgb.DMatrix(
-        validation_features, label=validation_labels
+    max_bin = 16
+    train_matrix, validation_matrix = build_panel_quantile_matrices(
+        xgb,
+        train_features,
+        train_labels,
+        validation_features,
+        validation_labels,
+        max_bin=max_bin,
+        nthread=1,
     )
+    for train_cut, validation_cut in zip(
+        train_matrix.get_quantile_cut(), validation_matrix.get_quantile_cut()
+    ):
+        np.testing.assert_array_equal(train_cut, validation_cut)
 
     def validation_metric(prediction: np.ndarray, _matrix):
         prediction = prediction.reshape(validation_labels.shape)
@@ -147,6 +158,7 @@ def test_xgboost_low_rank_panel_model_reloads_and_decodes_full_output(
             "objective": "reg:squarederror",
             "num_target": transform.component_count,
             "max_depth": 2,
+            "max_bin": max_bin,
             "base_score": 0.0,
             "nthread": 1,
             "disable_default_eval_metric": 1,
@@ -166,8 +178,14 @@ def test_xgboost_low_rank_panel_model_reloads_and_decodes_full_output(
     loaded_booster = xgb.Booster()
     loaded_booster.load_model(model_path)
     latent_prediction = loaded_booster.predict(
-        validation_matrix,
+        xgb.DMatrix(validation_features, nthread=1),
         iteration_range=(0, booster.best_iteration + 1),
+    )
+    np.testing.assert_allclose(
+        latent_prediction,
+        booster.predict(
+            validation_matrix, iteration_range=(0, booster.best_iteration + 1)
+        ),
     )
     decoded_prediction = transform.inverse_transform(
         latent_prediction.reshape(validation_labels.shape)

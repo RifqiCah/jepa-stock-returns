@@ -365,22 +365,27 @@ python scripts/run_return_xgboost_panel.py --config configs/downstream/forecast_
 python scripts/run_return_xgboost_panel.py --config configs/downstream/forecast_id_xgboost_panel.yaml --pilot
 ```
 
-Di Kaggle, aktifkan akselerator GPU lalu jalankan pilot dengan override
-`--device cuda`. Runner memeriksa apakah build XGBoost melaporkan dukungan
-CUDA; pilot kemudian menguji strategi multi-output yang sama pada GPU. Jika
-pilot berhasil, jalankan full run juga dengan `--device cuda`. Pemeriksaan
-CUDA dilakukan sebelum matriks dataset dimuat:
+Di Kaggle, mulai dengan `--full-size-pilot` pada GPU. Pemeriksaan ini memakai
+seluruh origin train dan validation serta kandidat dengan kedalaman terbesar
+dari konfigurasi tuning. Runner melatih maksimal lima putaran dan memakai
+direktori sementara. Split test baru dimuat pada preflight atau run evaluasi
+lengkap. Mode `--pilot` tetap tersedia untuk memeriksa instalasi pada sampel.
+Pemeriksaan dukungan CUDA dilakukan sebelum dataset dimuat.
 
 ```bash
-python scripts/run_return_xgboost_panel.py --config configs/downstream/forecast_id_xgboost_panel.yaml --device cuda --preflight
-python scripts/run_return_xgboost_panel.py --config configs/downstream/forecast_id_xgboost_panel.yaml --device cuda --pilot
+python scripts/run_return_xgboost_panel.py --config configs/downstream/forecast_id_xgboost_panel.yaml --device cuda --full-size-pilot
 python scripts/run_return_xgboost_panel.py --config configs/downstream/forecast_id_xgboost_panel.yaml --device cuda --seeds 42 63 73
 ```
 
-Untuk CPU, hapus `--device cuda` atau gunakan `--device cpu`. GPU dapat
-mempercepat tree construction, tetapi tidak menghilangkan penggunaan RAM host:
-matriks fitur/target tetap dimuat di RAM dan training juga memakai VRAM.
-Keberhasilan pilot tidak menjamin full run muat pada batas memori Kaggle.
+Train dan validation memakai `QuantileDMatrix` dengan `max_bin` yang sama
+seperti booster. Validation memakai batas bin dari train. Jika VRAM masih
+habis, coba perintah pilot dengan `--device cpu`. XGBoost tetap membutuhkan
+ruang untuk histogram dan array lain selama pelatihan. Keberhasilan lima
+putaran belum menjamin kebutuhan memori dan waktu seluruh run.
+
+Gunakan direktori hasil baru untuk pelatihan dengan `QuantileDMatrix`.
+Manifest membedakan jenis matriks sehingga fit dari run lama tidak ikut
+dipakai saat melanjutkan run baru dengan `--resume`.
 
 Tuning mencoba enam kombinasi pada target low-rank dan memilih setelan dari
 pooled validation masked RMSE setelah dekode; test tidak digunakan untuk

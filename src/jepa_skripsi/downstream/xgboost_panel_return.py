@@ -9,6 +9,33 @@ import numpy as np
 from scipy.sparse.linalg import svds
 
 
+PANEL_TRAINING_MATRIX = "QuantileDMatrix"
+
+
+def build_panel_quantile_matrices(
+    xgb: Any,
+    train_features: np.ndarray,
+    train_labels: np.ndarray,
+    validation_features: np.ndarray,
+    validation_labels: np.ndarray,
+    *,
+    max_bin: int,
+    nthread: int,
+) -> tuple[Any, Any]:
+    """Quantize the training panel and reuse its cut points on validation."""
+    train = xgb.QuantileDMatrix(
+        train_features, label=train_labels, max_bin=max_bin, nthread=nthread
+    )
+    validation = xgb.QuantileDMatrix(
+        validation_features,
+        label=validation_labels,
+        max_bin=max_bin,
+        nthread=nthread,
+        ref=train,
+    )
+    return train, validation
+
+
 @dataclass(frozen=True)
 class PanelReturnSplit:
     features: np.ndarray
