@@ -9,7 +9,7 @@ data:
   target: "cumulative_log_return"
 
 target_pca:
-  n_components: 64
+  n_components: 32
   random_state: 42
 
 evaluation:

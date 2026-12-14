@@ -345,7 +345,7 @@ Runner ini menggunakan seluruh panel input pada setiap origin:
 21 hari × 100 saham × 28 fitur, ditambah validity flag seluruh saham
 (60.900 fitur). Direct XGBoost multi-output dengan 10.000 target terhenti
 karena batas resource Kaggle, sehingga runner memakai PCA yang di-fit pada
-target train saja. Satu global booster per seed memprediksi 64 komponen target;
+target train saja. Satu global booster per seed memprediksi 32 komponen target;
 decoder PCA merekonstruksi prediksi ke panel penuh 100 saham × H1–H100 untuk
 evaluasi. Input panel dan bentuk prediksi evaluasi tetap sama dengan downstream
 lainnya, tetapi pendekatan target ini merupakan aproksimasi low-rank dan perlu
