@@ -19,6 +19,7 @@ evaluation:
 xgboost:
   objective: "reg:squarederror"
   tree_method: "hist"
+  device: "cpu"
   multi_strategy: "multi_output_tree"
   base_score: 0.0
   n_estimators: 1000

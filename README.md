@@ -365,11 +365,22 @@ python scripts/run_return_xgboost_panel.py --config configs/downstream/forecast_
 python scripts/run_return_xgboost_panel.py --config configs/downstream/forecast_id_xgboost_panel.yaml --pilot
 ```
 
-Jika keduanya berhasil, jalankan tiga seed:
+Di Kaggle, aktifkan akselerator GPU lalu jalankan pilot dengan override
+`--device cuda`. Runner memeriksa apakah build XGBoost melaporkan dukungan
+CUDA; pilot kemudian menguji strategi multi-output yang sama pada GPU. Jika
+pilot berhasil, jalankan full run juga dengan `--device cuda`. Pemeriksaan
+CUDA dilakukan sebelum matriks dataset dimuat:
 
 ```bash
-python scripts/run_return_xgboost_panel.py --config configs/downstream/forecast_id_xgboost_panel.yaml --seeds 42 63 73
+python scripts/run_return_xgboost_panel.py --config configs/downstream/forecast_id_xgboost_panel.yaml --device cuda --preflight
+python scripts/run_return_xgboost_panel.py --config configs/downstream/forecast_id_xgboost_panel.yaml --device cuda --pilot
+python scripts/run_return_xgboost_panel.py --config configs/downstream/forecast_id_xgboost_panel.yaml --device cuda --seeds 42 63 73
 ```
+
+Untuk CPU, hapus `--device cuda` atau gunakan `--device cpu`. GPU dapat
+mempercepat tree construction, tetapi tidak menghilangkan penggunaan RAM host:
+matriks fitur/target tetap dimuat di RAM dan training juga memakai VRAM.
+Keberhasilan pilot tidak menjamin full run muat pada batas memori Kaggle.
 
 Tuning mencoba enam kombinasi pada target low-rank dan memilih setelan dari
 pooled validation masked RMSE setelah dekode; test tidak digunakan untuk

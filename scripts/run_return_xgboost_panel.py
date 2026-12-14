@@ -64,15 +64,20 @@ def _read_config(path: Path) -> dict[str, Any]:
             "with context 21 and horizons H1-H100."
         )
     xgboost_config = config.get("xgboost", {})
+    device = xgboost_config.get("device", "cpu")
     if (
         xgboost_config.get("objective") != "reg:squarederror"
         or xgboost_config.get("tree_method") != "hist"
         or xgboost_config.get("multi_strategy") != "multi_output_tree"
+        or device not in ("cpu", "cuda")
         or int(xgboost_config.get("n_estimators", 0)) <= 0
         or int(xgboost_config.get("early_stopping_rounds", 0)) <= 0
         or int(xgboost_config.get("n_jobs", 0)) <= 0
     ):
-        raise ValueError("Invalid multi-output XGBoost training configuration.")
+        raise ValueError(
+            "Invalid multi-output XGBoost configuration; device must be "
+            "'cpu' or 'cuda'."
+        )
     if int(config.get("target_pca", {}).get("n_components", 0)) <= 0:
         raise ValueError("target_pca.n_components must be positive.")
 
@@ -225,6 +230,7 @@ def _training_params(
     settings.pop("early_stopping_rounds")
     settings.pop("n_jobs")
     settings.update(parameter_overrides or {})
+    settings.setdefault("device", "cpu")
     settings.update(
         {
             "seed": seed,
@@ -234,6 +240,15 @@ def _training_params(
         }
     )
     return settings
+
+
+def _validate_device_support(xgb: Any, device: str) -> None:
+    if device == "cuda" and not xgb.build_info().get("USE_CUDA", False):
+        raise RuntimeError(
+            "GPU execution was requested, but this XGBoost installation "
+            "does not report CUDA support. Install a CUDA-enabled XGBoost "
+            "wheel and verify Kaggle GPU is enabled."
+        )
 
 
 def _target_transform_signature(transform: PanelTargetPCA) -> str:
@@ -745,6 +760,11 @@ def main() -> int:
         default="configs/downstream/forecast_id_xgboost_panel.yaml",
     )
     parser.add_argument("--seeds", nargs="+", type=int, default=[42, 63, 73])
+    parser.add_argument(
+        "--device",
+        choices=("cpu", "cuda"),
+        help="Override the configured XGBoost device.",
+    )
     parser.add_argument("--output-directory", type=Path)
     parser.add_argument("--preflight", action="store_true")
     parser.add_argument(
@@ -775,6 +795,27 @@ def main() -> int:
         parser.error("--preflight and --pilot are separate checks.")
 
     config = _read_config(_resolve_path(args.config))
+    if args.device is not None:
+        config["xgboost"]["device"] = args.device
+    device = config["xgboost"].get("device", "cpu")
+    xgb = None
+    if not args.preflight or device == "cuda":
+        try:
+            import xgboost as xgb
+        except ImportError as error:
+            raise RuntimeError(
+                "XGBoost is required; install dependencies from requirements.txt."
+            ) from error
+        version_parts = tuple(
+            int(part) for part in xgb.__version__.split(".")[:2]
+        )
+        if version_parts < (2, 0):
+            raise RuntimeError(
+                "The multi_output_tree strategy requires XGBoost >= 2.0."
+            )
+        _validate_device_support(xgb, device)
+        print(f"XGBoost device: {device}", flush=True)
+
     datasets = _load_datasets(config)
     dataset_dir = _resolve_path(config["data"]["zarr_path"]).parent
     ticker_names = json.loads(
@@ -786,19 +827,8 @@ def main() -> int:
     if args.preflight:
         return 0
 
-    try:
-        import xgboost as xgb
-    except ImportError as error:
-        raise RuntimeError(
-            "XGBoost is required; install dependencies from requirements.txt."
-        ) from error
-    version_parts = tuple(
-        int(part) for part in xgb.__version__.split(".")[:2]
-    )
-    if version_parts < (2, 0):
-        raise RuntimeError(
-            "The multi_output_tree strategy requires XGBoost >= 2.0."
-        )
+    if xgb is None:
+        raise RuntimeError("XGBoost was not initialized for model training.")
     if args.pilot:
         _run_pilot(
             xgb=xgb,
