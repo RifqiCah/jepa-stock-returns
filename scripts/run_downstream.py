@@ -316,6 +316,8 @@ def _run_one(
         f"{universe_name}_context_{context}_{backbone_name}_"
         f"{method}_labels_{fraction_name}"
     )
+    ablation = config.get("ablation_run", {})
+    run_name = ablation.get("run_name", run_name)
     output_root = _resolve_path(config["output"]["directory"])
     run_dir = output_root / run_name
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -363,6 +365,9 @@ def _run_one(
             training_config["random_initialization_backbone_learning_rate"]
         )
     result_metadata["effective_training_config"] = training_config
+    if ablation:
+        result_metadata["ablation"] = ablation
+        result_metadata["run_signature"] = ablation["signature"]
     result_metadata["pretraining_config"] = (
         config["pretraining"]["configs"].get(backbone_name)
         if backbone_name != "none"
@@ -407,19 +412,17 @@ def _run_one(
 
     model: MarketForecaster | None = None
     if method != "zero_return_baseline":
-        pretrain_config = _load_yaml(
-            config["pretraining"]["configs"][backbone_name]
-        )
-        checkpoint_path = None
-        if method in {"frozen_backbone_probe", "full_finetune"}:
-            checkpoint_path = _resolve_path(
-                config["pretraining"]["checkpoints"][backbone_name]
+        backbone = None
+        if ablation.get("use_market", True):
+            pretrain_config = _load_yaml(config["pretraining"]["configs"][backbone_name])
+            checkpoint_path = None
+            if method in {"frozen_backbone_probe", "full_finetune"}:
+                checkpoint_path = _resolve_path(config["pretraining"]["checkpoints"][backbone_name])
+            backbone = build_market_backbone(
+                pretrain_config,
+                checkpoint_path=checkpoint_path,
+                checkpoint_state_keys=config["pretraining"]["checkpoint_state_keys"],
             )
-        backbone = build_market_backbone(
-            pretrain_config,
-            checkpoint_path=checkpoint_path,
-            checkpoint_state_keys=config["pretraining"]["checkpoint_state_keys"],
-        )
         model = MarketForecaster(
             backbone,
             input_features=int(config["data"]["feature_count"]),
@@ -432,7 +435,15 @@ def _run_one(
             ),
             dropout=float(config["model"]["dropout"]),
             freeze_backbone=(method == "frozen_backbone_probe"),
+            use_market=ablation.get("use_market", True),
+            use_latest=ablation.get("use_latest", True),
+            use_ticker=ablation.get("use_ticker", True),
+            latest_feature_dim=ablation.get("latest_feature_dim"),
         ).to(device)
+        if ablation:
+            result_metadata["parameter_count"] = sum(p.numel() for p in model.parameters())
+            result_metadata["trainable_parameter_count"] = sum(p.numel() for p in model.parameters() if p.requires_grad)
+            result_metadata["head_input_width"] = model.head[0].in_features
         history = train_forecaster(
             model,
             train_loader,
@@ -441,8 +452,14 @@ def _run_one(
             device=device,
             checkpoint_path=run_dir / "best.pt",
             run_metadata=result_metadata,
+            resume_path=run_dir / "last.pt" if ablation else None,
+            stop_after_epoch=ablation.get("stop_after_epoch"),
+            resume_existing=not ablation.get("training_only", False) and not smoke,
         )
         pd.DataFrame(history).to_csv(run_dir / "history.csv", index=False)
+        if ablation.get("training_only", False):
+            (run_dir / "metadata.json").write_text(json.dumps(result_metadata, indent=2), encoding="utf-8")
+            return
 
     volatility_groups_for_metrics = (
         volatility_groups

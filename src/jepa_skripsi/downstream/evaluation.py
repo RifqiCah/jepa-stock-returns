@@ -11,7 +11,7 @@ import torch
 import zarr
 from torch.utils.data import DataLoader
 
-from .model import MarketForecaster
+from .model import MarketForecaster, forward_batch
 
 
 def training_volatility_groups(dataset_dir: str | Path) -> np.ndarray:
@@ -78,9 +78,7 @@ def collect_predictions(
             if model is None:
                 prediction = torch.zeros_like(targets)
             else:
-                features = batch["features"].to(device, non_blocking=True)
-                asset_mask = batch["asset_mask"].to(device, non_blocking=True)
-                prediction = model(features, asset_mask)
+                prediction = forward_batch(model, batch, device)
             prediction_batches.append(prediction.cpu().numpy())
             target_batches.append(targets.cpu().numpy())
             mask_batches.append(target_mask.cpu().numpy().astype(bool))

@@ -1,0 +1,87 @@
+data:
+  market: id
+  price_currency: IDR
+  data_config: configs/data.yaml
+  zarr_path: data/processed/ipo_before_2015/id_100/features.zarr
+  max_assets: 100
+  feature_count: 28
+  context_length_experiments:
+    context_21: 21
+  prediction_horizons:
+  - 1
+  - 100
+  target: cumulative_log_return
+  target_price_column: Close
+  target_price_basis: yahoo_split_adjusted_no_dividends
+training_data:
+  fit_normalization_on: train
+  keep_targets_within_split: true
+pretraining:
+  configs:
+    jepa_us_100: configs/pretrain/pretrain_us_100.yaml
+    jepa_id_100: configs/pretrain/pretrain_id_100.yaml
+    jepa_us_200: configs/pretrain/pretrain_us_200.yaml
+  checkpoints:
+    jepa_us_100: artifacts/checkpoints/us_100/epoch_200.pt
+    jepa_id_100: artifacts/checkpoints/id_100/epoch_200.pt
+    jepa_us_200: artifacts/checkpoints/us_200/epoch_200.pt
+  checkpoint_state_keys:
+    tokenizer: tokenizer
+    model: model
+    encoder_prefix: encoder.
+experiments:
+- full_finetune
+- random_initialization
+- zero_return_baseline
+training:
+  loss: masked_mse
+  optimizer: adamw
+  batch_size: 32
+  num_workers: 0
+  epochs: 200
+  backbone_learning_rate: 1.0e-05
+  random_initialization_backbone_learning_rate: 1.0e-05
+  ticker_embedding_learning_rate: 0.0005
+  regression_head_learning_rate: 0.0005
+  weight_decay: 0.01
+  gradient_clip_norm: 1.0
+  lr_schedule: wsd
+  warmup_epochs: 10
+  decay_epochs: 20
+  wsd_start_factor: 0.002
+  wsd_final_factor: 0.02
+  min_delta: 0.0
+  patience: 10
+  seed: 42
+model:
+  ticker_embedding_dim: 16
+  regression_head_dimensions:
+  - 128
+  - 64
+  dropout: 0.1
+evaluation:
+  metrics:
+  - mae
+  - rmse
+  report_horizons:
+  - 1
+  - 21
+  - 63
+  - 100
+  all_horizons: true
+  group_by_volatility: true
+  label_fractions:
+  - 1.0
+  save_predictions: true
+output:
+  directory: artifacts/results/downstream/id100_ablation
+ablation:
+  sources:
+  - jepa_id_100
+  groups:
+  - components
+  - features
+  - ticker
+  raw_ohlcv_directory: data/raw_with_warmup/id
+  reference_directory: artifacts/results/downstream/id_100
+  seed: 42

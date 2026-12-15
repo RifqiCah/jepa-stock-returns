@@ -62,7 +62,7 @@ class MarketForecaster(nn.Module):
 
     def __init__(
         self,
-        backbone: nn.Module,
+        backbone: nn.Module | None,
         *,
         input_features: int,
         num_assets: int,
@@ -71,6 +71,10 @@ class MarketForecaster(nn.Module):
         head_dimensions: tuple[int, ...] = (128, 64),
         dropout: float = 0.1,
         freeze_backbone: bool = False,
+        use_market: bool = True,
+        use_latest: bool = True,
+        use_ticker: bool = True,
+        latest_feature_dim: int | None = None,
     ) -> None:
         super().__init__()
         if (
@@ -82,14 +86,24 @@ class MarketForecaster(nn.Module):
             or any(dimension <= 0 for dimension in head_dimensions)
         ):
             raise ValueError("Downstream model dimensions must be positive.")
-        self.backbone = backbone
-        self.freeze_backbone = freeze_backbone
+        if not (use_market or use_latest or use_ticker):
+            raise ValueError("At least one input component is required.")
+        if use_market and backbone is None:
+            raise ValueError("Market context requires a backbone.")
+        self.use_market = use_market
+        self.use_latest = use_latest
+        self.use_ticker = use_ticker
+        self.latest_feature_dim = input_features if latest_feature_dim is None else latest_feature_dim
+        if self.latest_feature_dim <= 0:
+            raise ValueError("latest_feature_dim must be positive.")
+        self.backbone = backbone if use_market else None
+        self.freeze_backbone = freeze_backbone and use_market
         self.num_assets = num_assets
         self.input_features = input_features
-        market_dim = int(getattr(backbone, "dim"))
-        self.ticker_embedding = nn.Embedding(num_assets, ticker_embedding_dim)
+        market_dim = int(getattr(backbone, "dim")) if use_market else 0
+        self.ticker_embedding = nn.Embedding(num_assets, ticker_embedding_dim) if use_ticker else None
         head_layers: list[nn.Module] = []
-        layer_input = market_dim + input_features + ticker_embedding_dim
+        layer_input = market_dim + (self.latest_feature_dim if use_latest else 0) + (ticker_embedding_dim if use_ticker else 0)
         for layer_output in head_dimensions:
             head_layers.extend(
                 [
@@ -102,7 +116,7 @@ class MarketForecaster(nn.Module):
             layer_input = layer_output
         head_layers.append(nn.Linear(layer_input, horizons))
         self.head = nn.Sequential(*head_layers)
-        if freeze_backbone:
+        if self.freeze_backbone:
             for parameter in self.backbone.parameters():
                 parameter.requires_grad_(False)
             self.backbone.eval()
@@ -114,7 +128,8 @@ class MarketForecaster(nn.Module):
         return self
 
     def forward(
-        self, features: torch.Tensor, asset_mask: torch.Tensor
+        self, features: torch.Tensor, asset_mask: torch.Tensor,
+        latest_features: torch.Tensor | None = None,
     ) -> torch.Tensor:
         if features.ndim != 4 or asset_mask.shape != features.shape[:3]:
             raise ValueError(
@@ -135,30 +150,36 @@ class MarketForecaster(nn.Module):
             features, nan=0.0, posinf=0.0, neginf=0.0
         )
 
-        if self.freeze_backbone:
-            with torch.no_grad():
+        parts = []
+        if self.use_market:
+            if self.freeze_backbone:
+                with torch.no_grad():
+                    market_context = self.backbone(clean_features, asset_mask)
+            else:
                 market_context = self.backbone(clean_features, asset_mask)
-        else:
-            market_context = self.backbone(clean_features, asset_mask)
-        if market_context.shape != (batch_size, int(getattr(self.backbone, "dim"))):
-            raise ValueError("JEPA backbone must return one CLS vector per sample.")
+            if market_context.shape != (batch_size, int(getattr(self.backbone, "dim"))):
+                raise ValueError("JEPA backbone must return one CLS vector per sample.")
+            parts.append(market_context.unsqueeze(1).expand(-1, asset_count, -1))
+        if self.use_latest:
+            if latest_features is None:
+                latest_features = clean_features[:, -1]
+            if latest_features.shape != (batch_size, asset_count, self.latest_feature_dim):
+                raise ValueError("Invalid direct-head feature shape.")
+            latest_features = torch.nan_to_num(latest_features, nan=0.0, posinf=0.0, neginf=0.0)
+            parts.append(latest_features * asset_mask[:, -1].unsqueeze(-1).to(latest_features.dtype))
+        if self.use_ticker:
+            ticker_ids = torch.arange(asset_count, device=features.device)
+            parts.append(self.ticker_embedding(ticker_ids).unsqueeze(0).expand(batch_size, -1, -1))
+        return self.head(torch.cat(parts, dim=-1))
 
-        latest_features = clean_features[:, -1]
-        latest_valid = asset_mask[:, -1]
-        latest_features = latest_features * latest_valid.unsqueeze(-1).to(
-            latest_features.dtype
-        )
-        market_context = market_context.unsqueeze(1).expand(
-            -1, asset_count, -1
-        )
-        ticker_ids = torch.arange(asset_count, device=features.device)
-        ticker_context = self.ticker_embedding(ticker_ids).unsqueeze(0).expand(
-            batch_size, -1, -1
-        )
-        fused = torch.cat(
-            [market_context, latest_features, ticker_context], dim=-1
-        )
-        return self.head(fused)
+
+def forward_batch(model: nn.Module, batch: dict[str, Any], device: torch.device) -> torch.Tensor:
+    """Keep the existing model interface, with optional independent head features."""
+    features = batch["features"].to(device, non_blocking=True)
+    mask = batch["asset_mask"].to(device, non_blocking=True)
+    if "latest_features" in batch:
+        return model(features, mask, latest_features=batch["latest_features"].to(device, non_blocking=True))
+    return model(features, mask)
 
 
 def build_market_backbone(

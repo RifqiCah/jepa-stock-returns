@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from pathlib import Path
+import random
+import time
 from typing import Any, Mapping
 
 import numpy as np
@@ -10,7 +12,7 @@ import torch
 from torch import nn
 from torch.utils.data import DataLoader
 
-from .model import MarketForecaster
+from .model import MarketForecaster, forward_batch
 
 
 class WarmupStableDecay:
@@ -94,15 +96,13 @@ def _epoch_loss(
     total_targets = 0
 
     for batch in loader:
-        features = batch["features"].to(device, non_blocking=True)
-        asset_mask = batch["asset_mask"].to(device, non_blocking=True)
         targets = batch["targets"].to(device, non_blocking=True)
         target_mask = batch["target_mask"].to(device, non_blocking=True)
 
         if training:
             optimizer.zero_grad(set_to_none=True)
         with torch.set_grad_enabled(training):
-            prediction = model(features, asset_mask)
+            prediction = forward_batch(model, batch, device)
             loss = masked_mse(prediction, targets, target_mask)
             if training:
                 loss.backward()
@@ -137,13 +137,16 @@ def train_forecaster(
     device: torch.device,
     checkpoint_path: str | Path,
     run_metadata: Mapping[str, Any],
+    resume_path: str | Path | None = None,
+    stop_after_epoch: int | None = None,
+    resume_existing: bool = True,
 ) -> list[dict[str, float]]:
     """Train with validation early stopping and save the best checkpoint."""
     parameter_groups: list[dict[str, Any]] = [
         {
             "params": [
                 parameter
-                for parameter in model.ticker_embedding.parameters()
+                for parameter in (model.ticker_embedding.parameters() if model.ticker_embedding is not None else [])
                 if parameter.requires_grad
             ],
             "lr": float(training_config["ticker_embedding_learning_rate"]),
@@ -161,7 +164,7 @@ def train_forecaster(
     ]
     backbone_parameters = [
         parameter
-        for parameter in model.backbone.parameters()
+        for parameter in (model.backbone.parameters() if model.backbone is not None else [])
         if parameter.requires_grad
     ]
     if backbone_parameters:
@@ -178,7 +181,7 @@ def train_forecaster(
             }
         )
     optimizer = torch.optim.AdamW(
-        parameter_groups,
+        [group for group in parameter_groups if group["params"]],
         weight_decay=float(training_config["weight_decay"]),
     )
 
@@ -206,8 +209,36 @@ def train_forecaster(
     best_epoch = 0
     epochs_without_improvement = 0
     history: list[dict[str, float]] = []
-
-    for epoch in range(epochs):
+    start_epoch = 0
+    resume_path = Path(resume_path) if resume_path is not None else None
+    if resume_existing and resume_path is not None and resume_path.exists():
+        state = torch.load(resume_path, map_location="cpu", weights_only=True)
+        if state["run_signature"] != run_metadata.get("run_signature"):
+            raise ValueError("CONFLICT: resume checkpoint signature does not match this run.")
+        if not checkpoint_path.is_file():
+            raise ValueError("Resume requires the corresponding best checkpoint.")
+        model.load_state_dict(state["model"], strict=True)
+        optimizer.load_state_dict(state["optimizer"])
+        scheduler.step_index = state["scheduler_step"]
+        start_epoch = state["epoch"]
+        best_loss, best_epoch = state["best_loss"], state["best_epoch"]
+        epochs_without_improvement = state["patience_count"]
+        history = state["history"]
+        random.setstate(state["python_rng"])
+        nr = state["numpy_rng"]
+        np.random.set_state((nr[0], np.asarray(nr[1], dtype=np.uint32), nr[2], nr[3], nr[4]))
+        torch.set_rng_state(state["torch_rng"])
+        if device.type == "cuda" and state["cuda_rng"]:
+            torch.cuda.set_rng_state_all(state["cuda_rng"])
+        for name, loader in (("train", train_loader), ("validation", validation_loader)):
+            if loader.generator is not None and state["loader_rng"].get(name) is not None:
+                loader.generator.set_state(state["loader_rng"][name])
+        print(f"Resuming after epoch {start_epoch}", flush=True)
+    final_epoch = min(epochs, stop_after_epoch) if stop_after_epoch is not None else epochs
+    for epoch in range(start_epoch, final_epoch):
+        if epochs_without_improvement >= patience:
+            break
+        started = time.perf_counter()
         train_loss = _epoch_loss(
             model,
             train_loader,
@@ -229,6 +260,8 @@ def train_forecaster(
             "train_masked_mse": train_loss,
             "validation_masked_mse": validation_loss,
         }
+        if resume_path is not None:
+            history_row["epoch_seconds"] = time.perf_counter() - started
         history_row.update(
             {
                 f"lr_{group['name']}": float(group["lr"])
@@ -241,7 +274,7 @@ def train_forecaster(
             best_loss = validation_loss
             best_epoch = epoch + 1
             epochs_without_improvement = 0
-            torch.save(
+            _atomic_torch_save(
                 {
                     "model": model.state_dict(),
                     "epoch": epoch + 1,
@@ -252,6 +285,22 @@ def train_forecaster(
             )
         else:
             epochs_without_improvement += 1
+
+        if resume_path is not None:
+            nr = np.random.get_state()
+            _atomic_torch_save({
+                "model": model.state_dict(), "optimizer": optimizer.state_dict(),
+                "scheduler_step": scheduler.step_index, "epoch": epoch + 1,
+                "best_loss": best_loss, "best_epoch": best_epoch,
+                "patience_count": epochs_without_improvement, "history": history,
+                "run_signature": run_metadata.get("run_signature"),
+                "python_rng": random.getstate(),
+                "numpy_rng": [nr[0], nr[1].tolist(), nr[2], nr[3], nr[4]],
+                "torch_rng": torch.get_rng_state(),
+                "cuda_rng": torch.cuda.get_rng_state_all() if device.type == "cuda" else [],
+                "loader_rng": {name: loader.generator.get_state() if loader.generator is not None else None
+                               for name, loader in (("train", train_loader), ("validation", validation_loader))},
+            }, resume_path)
 
         print(
             f"Epoch {epoch + 1}/{epochs} | "
@@ -274,6 +323,13 @@ def train_forecaster(
     best_state = torch.load(checkpoint_path, map_location=device, weights_only=True)
     model.load_state_dict(best_state["model"], strict=True)
     return history
+
+
+def _atomic_torch_save(state: dict[str, Any], path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    torch.save(state, temporary)
+    temporary.replace(path)
 
 
 def select_training_indices(
