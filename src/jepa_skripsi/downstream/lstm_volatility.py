@@ -12,6 +12,7 @@ from typing import Any
 
 import torch
 from torch import nn
+from torch.nn.utils.rnn import pack_padded_sequence, pad_sequence
 
 
 class VolatilityLSTM(nn.Module):
@@ -22,7 +23,7 @@ class VolatilityLSTM(nn.Module):
         *,
         input_features: int,
         hidden_size: int,
-        num_layers: int = 1,
+        num_layers: int = 2,
         dropout: float = 0.0,
         bidirectional: bool = False,
         use_ticker_embedding: bool = False,
@@ -37,8 +38,10 @@ class VolatilityLSTM(nn.Module):
             raise ValueError("LSTM dropout must be in [0, 1).")
         if num_layers == 1 and dropout != 0.0:
             raise ValueError("PyTorch LSTM ignores dropout for num_layers=1; use 0.")
-        if use_ticker_embedding and (num_assets <= 0 or ticker_embedding_dim <= 0):
-            raise ValueError("Ticker embedding dimensions must be positive.")
+        if use_ticker_embedding:
+            raise ValueError("The universal LSTM baseline must not use ticker embeddings.")
+        if bidirectional:
+            raise ValueError("The universal LSTM baseline must be unidirectional.")
         self.input_features = input_features
         self.hidden_size = hidden_size
         self.num_layers = num_layers
@@ -78,22 +81,51 @@ class VolatilityLSTM(nn.Module):
         clean = torch.nan_to_num(features, nan=0.0, posinf=0.0, neginf=0.0)
         clean = clean * asset_mask.to(clean.dtype).unsqueeze(-1)
         # Treat every ticker as a separate sequence while sharing LSTM weights.
+        # Invalid context steps are removed rather than being treated as valid
+        # zero-valued observations. The final hidden state is therefore the
+        # state after the last valid observation for that ticker.
         sequence = clean.permute(0, 2, 1, 3).reshape(batch_size * assets, context, feature_count)
-        _, (hidden, _) = self.lstm(sequence)
+        sequence_mask = asset_mask.permute(0, 2, 1).reshape(batch_size * assets, context).bool()
+        valid_indices = torch.nonzero(sequence_mask.any(dim=1), as_tuple=False).flatten()
+        representation = torch.zeros(
+            batch_size * assets,
+            self.hidden_size,
+            dtype=clean.dtype,
+            device=clean.device,
+        )
+        if valid_indices.numel() > 0:
+            sequences = [sequence[index, sequence_mask[index]] for index in valid_indices.tolist()]
+            lengths = torch.as_tensor(
+                [value.shape[0] for value in sequences], dtype=torch.long, device=clean.device
+            )
+            order = torch.argsort(lengths, descending=True)
+            sorted_sequences = [sequences[index] for index in order.tolist()]
+            sorted_lengths = lengths.index_select(0, order).cpu()
+            padded = pad_sequence(sorted_sequences, batch_first=True)
+            packed = pack_padded_sequence(
+                padded, sorted_lengths, batch_first=True, enforce_sorted=True
+            )
+            _, (hidden, _) = self.lstm(packed)
+            sorted_representation = hidden[-1]
+            representation[valid_indices.index_select(0, order)] = sorted_representation
         directions = 2 if self.bidirectional else 1
-        final = hidden.reshape(self.num_layers, directions, batch_size * assets, self.hidden_size)[-1]
-        representation = final.transpose(0, 1).reshape(batch_size * assets, self.hidden_size * directions)
+        if directions != 1:
+            raise RuntimeError("The volatility LSTM baseline must be unidirectional.")
         if self.ticker_embedding is not None:
-            ticker_ids = torch.arange(assets, device=features.device)
-            ticker = self.ticker_embedding(ticker_ids).unsqueeze(0).expand(batch_size, -1, -1)
-            representation = torch.cat([representation.reshape(batch_size, assets, -1), ticker], dim=-1)
-            representation = representation.reshape(batch_size * assets, -1)
+            raise RuntimeError("Ticker embedding is disabled for the universal LSTM baseline.")
         output = self.head(representation)
         return output.reshape(batch_size, assets, 1)
 
 
 def lstm_config_from_mapping(config: dict[str, Any], *, num_assets: int) -> VolatilityLSTM:
     """Build the model from the explicit YAML LSTM section."""
+    required = (
+        "configuration_origin", "implementation_status", "model_role",
+        "source_status", "source_note",
+    )
+    missing = [key for key in required if key not in config]
+    if missing:
+        raise ValueError(f"LSTM metadata is incomplete: {missing}")
     return VolatilityLSTM(num_assets=num_assets, **{
         key: config[key]
         for key in (

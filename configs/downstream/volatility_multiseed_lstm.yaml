@@ -1,6 +1,6 @@
 # Configuration for the ID-100 volatility multi-seed bundle.
-# The LSTM values are explicit and marked NEED_CONFIRMATION because no local
-# paper/repository LSTM specification was found.
+# The LSTM is a project-specific conceptual adaptation of the shared/universal
+# LSTM idea in Rosenbaum and Zhang (2024), not an exact paper reproduction.
 base_config: "configs/downstream/volatility_id_100.yaml"
 seeds: [42, 63, 73]
 
@@ -17,11 +17,14 @@ experiments:
     runner: "internal_lstm"
 
 lstm:
-  source_status: "NEED_CONFIRMATION"
-  source_note: "No LSTM specification was found in the repository or local JEPA PDFs."
+  configuration_origin: "adapted_from_rosenbaum_zhang_2024"
+  implementation_status: "project_specific_adaptation"
+  model_role: "additional_lstm_baseline"
+  source_status: "CONCEPTUAL_REFERENCE_ONLY"
+  source_note: "Shared/universal LSTM concept adapted to this project; not an exact reproduction of the paper."
   input_features: 28
   hidden_size: 128
-  num_layers: 1
+  num_layers: 2
   dropout: 0.0
   bidirectional: false
   use_ticker_embedding: false
