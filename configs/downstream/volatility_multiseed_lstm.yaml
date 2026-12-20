@@ -1,0 +1,43 @@
+# Configuration for the ID-100 volatility multi-seed bundle.
+# The LSTM values are explicit and marked NEED_CONFIRMATION because no local
+# paper/repository LSTM specification was found.
+base_config: "configs/downstream/volatility_id_100.yaml"
+seeds: [42, 63, 73]
+
+experiments:
+  - name: "us200_full_finetune"
+    runner: "run_volatility_downstream.py"
+    backbone: "jepa_us_200"
+    method: "full_finetune"
+  - name: "random_initialization"
+    runner: "run_volatility_downstream.py"
+    backbone: "none"
+    method: "random_initialization"
+  - name: "lstm"
+    runner: "internal_lstm"
+
+lstm:
+  source_status: "NEED_CONFIRMATION"
+  source_note: "No LSTM specification was found in the repository or local JEPA PDFs."
+  input_features: 28
+  hidden_size: 128
+  num_layers: 1
+  dropout: 0.0
+  bidirectional: false
+  use_ticker_embedding: false
+  ticker_embedding_dim: 16
+  head_hidden_size: 0
+
+lstm_training:
+  optimizer: "adamw"
+  learning_rate: 0.001
+  weight_decay: 0.0
+  epochs: 200
+  batch_size: 32
+  num_workers: 0
+  gradient_clip_norm: 1.0
+  patience: 10
+  min_delta: 0.0
+
+output:
+  directory: "artifacts/results/downstream/volatility_multiseed_lstm"
