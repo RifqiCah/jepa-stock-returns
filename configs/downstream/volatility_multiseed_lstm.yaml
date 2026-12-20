@@ -11,7 +11,10 @@ experiments:
     method: "full_finetune"
   - name: "random_initialization"
     runner: "run_volatility_downstream.py"
-    backbone: "none"
+    # The downstream runner ignores this value for random initialization, but
+    # its CLI requires a valid backbone choice. The architecture itself is
+    # built without a checkpoint inside run_volatility_downstream.py.
+    backbone: "jepa_id_100"
     method: "random_initialization"
   - name: "lstm"
     runner: "internal_lstm"

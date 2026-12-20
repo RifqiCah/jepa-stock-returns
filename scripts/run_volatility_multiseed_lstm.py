@@ -219,9 +219,24 @@ def run_jepsa(config_path: Path, *, seed: int, experiment: dict[str, Any], outpu
     temp_config = output_dir.parent / f"config_seed_{seed}_{experiment['name']}.yaml"
     temp_config.parent.mkdir(parents=True, exist_ok=True)
     temp_config.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
-    command = [sys.executable, "-u", str(PROJECT_ROOT / "scripts/run_volatility_downstream.py"), "--config", str(temp_config), "--run", "--device", device.type, "--backbone", experiment["backbone"], "--method", experiment["method"]]
+    # random_initialization does not load this checkpoint, but the existing
+    # CLI still requires one of its valid backbone choices.
+    backbone = "jepa_id_100" if experiment["method"] == "random_initialization" else experiment["backbone"]
+    command = [sys.executable, "-u", str(PROJECT_ROOT / "scripts/run_volatility_downstream.py"), "--config", str(temp_config), "--run", "--device", device.type, "--backbone", backbone, "--method", experiment["method"]]
     with log_path.open("w", encoding="utf-8") as stream:
-        process = subprocess.Popen(command, cwd=PROJECT_ROOT, stdout=stream, stderr=subprocess.STDOUT, text=True)
+        process = subprocess.Popen(
+            command,
+            cwd=PROJECT_ROOT,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+        )
+        assert process.stdout is not None
+        for line in process.stdout:
+            print(f"[{experiment['name']} seed={seed}] {line}", end="", flush=True)
+            stream.write(line)
+            stream.flush()
         code = process.wait()
     if code != 0:
         raise RuntimeError(f"{experiment['name']} seed {seed} failed; see {log_path}")
@@ -240,6 +255,25 @@ def find_metrics(root: Path) -> Path:
     if len(candidates) != 1:
         raise RuntimeError(f"Expected one metrics.csv under {root}, found {len(candidates)}")
     return candidates[0]
+
+
+def write_manifest(run_root: Path, manifest: dict[str, Any]) -> None:
+    (run_root / "run_manifest.json").write_text(
+        json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
+    )
+
+
+def archive_run(run_root: Path) -> Path:
+    archive = run_root.with_suffix(".zip")
+    temporary = archive.with_suffix(".zip.tmp")
+    with zipfile.ZipFile(
+        temporary, "w", zipfile.ZIP_DEFLATED, compresslevel=3
+    ) as zf:
+        for path in sorted(run_root.rglob("*")):
+            if path.is_file():
+                zf.write(path, path.relative_to(run_root.parent))
+    temporary.replace(archive)
+    return archive
 
 
 def main() -> int:
@@ -303,23 +337,34 @@ def main() -> int:
     )
     manifest: dict[str, Any] = {"status": "running", "seeds": seeds, "device": str(device), "target": "ID-100 forward_realized_volatility_21", "lstm_config_status": bundle_config["lstm"]["source_status"], "runs": []}
     (run_root / "bundle_config.yaml").write_text(yaml.safe_dump(bundle_config, sort_keys=False), encoding="utf-8")
-    for seed in seeds:
-        for experiment in bundle_config["experiments"]:
-            run_dir = run_root / f"seed_{seed}" / experiment["name"]
-            if experiment.get("runner") == "run_volatility_downstream.py":
-                log_path = run_root / "logs" / f"seed_{seed}_{experiment['name']}.log"
-                log_path.parent.mkdir(parents=True, exist_ok=True)
-                run_jepsa(base_path, seed=seed, experiment=experiment, output_dir=run_dir, log_path=log_path, device=device)
-                prediction_path = find_prediction(run_dir)
-                with np.load(prediction_path, allow_pickle=False) as archive:
-                    payload = {key: archive[key] for key in ("predictions", "targets", "target_mask", "baseline_predictions", "origin_dates")}
-                metrics_path = find_metrics(run_dir)
-                run_record = {"seed": seed, "experiment": experiment["name"], "run_dir": str(run_dir), "prediction_path": str(prediction_path), "metrics_path": str(metrics_path), "support": support_signature(payload, tickers)}
-            else:
-                result = run_lstm(config=bundle_config, dataset_cache=cache, seed=seed, device=device, run_dir=run_dir, tickers=tickers, smoke=smoke)
-                run_record = {"seed": seed, "experiment": experiment["name"], "run_dir": str(run_dir), "prediction_path": str(run_dir / "predictions.npz"), "metrics_path": str(run_dir / "metrics.csv"), "support": support_signature(result["test"], tickers)}
-            manifest["runs"].append(run_record)
-            print(f"Completed seed={seed} experiment={experiment['name']}", flush=True)
+    write_manifest(run_root, manifest)
+    try:
+        for seed in seeds:
+            for experiment in bundle_config["experiments"]:
+                run_dir = run_root / f"seed_{seed}" / experiment["name"]
+                if experiment.get("runner") == "run_volatility_downstream.py":
+                    log_path = run_root / "logs" / f"seed_{seed}_{experiment['name']}.log"
+                    log_path.parent.mkdir(parents=True, exist_ok=True)
+                    run_jepsa(base_path, seed=seed, experiment=experiment, output_dir=run_dir, log_path=log_path, device=device)
+                    prediction_path = find_prediction(run_dir)
+                    with np.load(prediction_path, allow_pickle=False) as archive:
+                        payload = {key: archive[key] for key in ("predictions", "targets", "target_mask", "baseline_predictions", "origin_dates")}
+                    metrics_path = find_metrics(run_dir)
+                    run_record = {"seed": seed, "experiment": experiment["name"], "run_dir": str(run_dir), "prediction_path": str(prediction_path), "metrics_path": str(metrics_path), "log_path": str(log_path), "support": support_signature(payload, tickers)}
+                else:
+                    result = run_lstm(config=bundle_config, dataset_cache=cache, seed=seed, device=device, run_dir=run_dir, tickers=tickers, smoke=smoke)
+                    run_record = {"seed": seed, "experiment": experiment["name"], "run_dir": str(run_dir), "prediction_path": str(run_dir / "predictions.npz"), "metrics_path": str(run_dir / "metrics.csv"), "support": support_signature(result["test"], tickers)}
+                manifest["runs"].append(run_record)
+                manifest["last_completed"] = {"seed": seed, "experiment": experiment["name"]}
+                write_manifest(run_root, manifest)
+                print(f"Completed seed={seed} experiment={experiment['name']}", flush=True)
+    except Exception as error:
+        manifest["status"] = "failed"
+        manifest["error"] = repr(error)
+        write_manifest(run_root, manifest)
+        if args.archive:
+            print(f"Partial artifact ZIP: {archive_run(run_root)}", flush=True)
+        raise
     signatures = {json.dumps(record["support"], sort_keys=True) for record in manifest["runs"]}
     if len(signatures) != 1:
         raise RuntimeError("Test support differs between runs; refusing to produce a comparison artifact.")
@@ -345,13 +390,9 @@ def main() -> int:
     summary.to_csv(run_root / "multiseed_summary.csv", index=False)
     manifest["support"] = manifest["runs"][0]["support"]
     manifest["status"] = "complete"
-    (run_root / "run_manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    write_manifest(run_root, manifest)
     if args.archive:
-        archive = run_root.with_suffix(".zip")
-        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=3) as zf:
-            for path in sorted(run_root.rglob("*")):
-                if path.is_file():
-                    zf.write(path, path.relative_to(run_root.parent))
+        archive = archive_run(run_root)
         print(f"Artifact ZIP: {archive}")
     print(f"Artifact directory: {run_root}")
     return 0
