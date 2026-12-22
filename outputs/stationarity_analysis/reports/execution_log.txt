@@ -1,0 +1,8 @@
+Started UTC: 2026-12-22T01:25:21.765705+00:00
+Project root: D:\SKRIPSI\SKRIPSI\KODE\kode adaptasi penelitian
+Output root: D:\SKRIPSI\SKRIPSI\KODE\kode adaptasi penelitian\outputs\stationarity_analysis
+Finished UTC: 2026-12-22T01:25:55.960531+00:00
+Duration seconds: 34.195
+Per-stock rows: 400
+Excluded stocks: 0
+Validation status: PASS

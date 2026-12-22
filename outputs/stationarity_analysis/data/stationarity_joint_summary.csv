@@ -1,0 +1,11 @@
+panel,jenis_deret,klasifikasi,jumlah_saham,persentase
+ID-100,log_price,Hasil bertentangan,6,6
+ID-100,log_price,Konsisten dengan nonstasioneritas,91,91
+ID-100,log_price,Konsisten dengan stasioneritas level,1,1
+ID-100,log_price,Tidak konklusif,2,2
+ID-100,log_return,Hasil bertentangan,5,5
+ID-100,log_return,Konsisten dengan stasioneritas level,95,95
+US-100,log_price,Hasil bertentangan,2,2
+US-100,log_price,Konsisten dengan nonstasioneritas,98,98
+US-100,log_return,Hasil bertentangan,2,2
+US-100,log_return,Konsisten dengan stasioneritas level,98,98

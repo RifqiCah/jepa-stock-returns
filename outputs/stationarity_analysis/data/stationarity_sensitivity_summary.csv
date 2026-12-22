@@ -1,0 +1,5 @@
+panel,jenis_deret,jumlah_saham,penolakan_adf_default,penolakan_adf_maxlag12,keputusan_berubah
+ID-100,log_price,100,7,6,1
+ID-100,log_return,100,100,100,0
+US-100,log_price,100,2,2,0
+US-100,log_return,100,100,100,0
