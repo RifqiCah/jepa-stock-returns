@@ -1,0 +1,12 @@
+{
+  "source": "D:\\SKRIPSI\\SKRIPSI\\KODE\\dokumentasi_revisi_skripsi\\SKRIPSI_RIFQICAHYONO_Revisi_Terarah_Bab6.docx",
+  "source_sha256": "68bbec2e5081034b74b82a5f3bb400b625d978dd71f44ebe3cd2c007ab08db03",
+  "output": "D:\\SKRIPSI\\SKRIPSI\\KODE\\dokumentasi_revisi_skripsi\\SKRIPSI_RIFQICAHYONO_Revisi_Terarah_Bab6_Stasioneritas.docx",
+  "output_sha256": "a997cba7df4f07e47e15e260f91b476bed5599da2f07121ed13d05090340405b",
+  "source_unchanged_after_save": "68bbec2e5081034b74b82a5f3bb400b625d978dd71f44ebe3cd2c007ab08db03",
+  "inserted_heading": "Analisis Stasioneritas Log Harga dan Log-Return",
+  "inserted_table": "Tabel 6.6a",
+  "inserted_figure": "Gambar 6.4a",
+  "inserted_references": 6,
+  "statsmodels_version": "0.14.6"
+}
