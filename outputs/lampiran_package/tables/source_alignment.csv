@@ -1,5 +1,0 @@
-model,shape,seed,context_length,n_valid,first_origin,last_origin,support_equal_to_zero_return
-Zero-Return,516 x 100 x 100,42,21,5160000,2024-05-06,2026-07-09,True
-Random,516 x 100 x 100,42,21,5160000,2024-05-06,2026-07-09,True
-ID100-FT,516 x 100 x 100,42,21,5160000,2024-05-06,2026-07-09,True
-US100-FT,516 x 100 x 100,42,21,5160000,2024-05-06,2026-07-09,True

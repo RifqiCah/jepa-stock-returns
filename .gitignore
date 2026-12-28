@@ -13,10 +13,14 @@ data/processed/ipo_before_2015/*
 !data/processed/ipo_before_2015/us_100/
 !data/processed/ipo_before_2015/us_200/
 
-# Training outputs are generated locally and must not enter the source repo.
+# Run outputs are generated locally. Existing epoch_200.pt files remain tracked
+# for the current reproduction workflow; this rule blocks new checkpoints.
 artifacts/checkpoints/
 artifacts/logs/
 artifacts/results/
+# Generated thesis documents, figures, tables, and temporary OOXML extracts.
+# Keep these in the separate artifact handover, not in Git history.
+outputs/
 *.pt
 *.pth
 *.ckpt

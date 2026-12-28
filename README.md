@@ -1,4 +1,10 @@
-# Rencana Proyek JEPA Pretraining dan Downstream Forecasting
+# JEPA Saham: Kode dan Artefak Penelitian
+
+Panduan pengumpulan kode, data, checkpoint, dan hasil penelitian ada di
+[`docs/PANDUAN_ARTIFAK.md`](docs/PANDUAN_ARTIFAK.md). Kode eksperimen berada di
+`src/`, `scripts/`, `configs/`, dan notebook Kaggle di `notebooks/`.
+Direktori `outputs/` berisi dokumen dan visual hasil olahan lokal sehingga
+dikumpulkan sebagai artefak terpisah.
 
 Repositori penelitian untuk pretraining JEPA pada saham AS dan Indonesia, lalu
 mengevaluasi representasinya pada forecasting saham Indonesia dan AS. Implementasi
@@ -55,9 +61,11 @@ downstream dan target H1–H100 tidak boleh melintasi batas split.
 
 Repository ini menyertakan tiga dataset Zarr final yang diperlukan: ID-100,
 US-100, dan US-200, beserta manifest, ticker, nama fitur, dan statistik
-normalisasinya di `data/processed/ipo_before_2015/`. Total data sekitar 136 MB;
-file terbesar sekitar 4.6 MB, sehingga tidak memerlukan Git LFS. Data OHLCV
-mentah, intermediate, checkpoint, log, dan hasil eksperimen tidak dimasukkan.
+normalisasinya di `data/processed/ipo_before_2015/`. Data OHLCV mentah,
+intermediate, log, dan hasil eksperimen disimpan lokal. Tiga checkpoint
+`epoch_200.pt` saat ini masih terlacak Git karena digunakan oleh alur
+reproduksi yang ada. Lihat panduan artefak sebelum mengubah lokasi data atau
+checkpoint agar notebook dan runner tetap dapat dijalankan.
 Repository disiapkan untuk penggunaan privat bersama kolaborator; jangan
 mendistribusikan ulang dataset di luar izin yang dimiliki.
 
@@ -688,7 +696,8 @@ metadata; tidak ada keputusan model yang menggunakan test set.
 - `configs/`: parameter eksperimen dan spesifikasi fitur.
 - `third_party/equities-jepa/`: kode upstream Mahns dan lisensinya, tanpa
   dataset upstream.
-- `artifacts/`: checkpoint, log, dan hasil eksperimen lokal; tidak masuk Git.
+- `artifacts/`: checkpoint epoch 200 masih terlacak Git; log dan hasil
+  eksperimen lokal tidak masuk Git.
 - `tests/`: tes unit/integrasi untuk pipeline dan pencegahan leakage.
 
 ## Status saat ini
